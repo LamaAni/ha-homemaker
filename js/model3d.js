@@ -40,6 +40,45 @@
     return m;
   }
 
+  // Rounded helpers (item 14). In the voxel style they degrade to
+  // chunky boxes, mirroring how cyl() already handles voxel.
+  function ball(group, material, cx, cy, cz, r) {
+    if (activeStyle && activeStyle.voxel) {
+      return box(group, material, cx, cy, cz, r * 2, r * 2, r * 2);
+    }
+    var m = new global.THREE.Mesh(new global.THREE.SphereGeometry(r, 16, 12), material);
+    m.position.set(cx, cy, cz);
+    m.castShadow = true;
+    group.add(m);
+    return m;
+  }
+
+  // A capsule along Y (a cylinder with hemispherical ends).
+  function capsule(group, material, cx, cy, cz, r, len) {
+    if (activeStyle && activeStyle.voxel) {
+      return box(group, material, cx, cy, cz, r * 2, len + r * 2, r * 2);
+    }
+    var m = new global.THREE.Mesh(
+      new global.THREE.CapsuleGeometry(r, Math.max(0.01, len), 6, 12), material);
+    m.position.set(cx, cy, cz);
+    m.castShadow = true;
+    group.add(m);
+    return m;
+  }
+
+  // A hemisphere (dome), flat side down, standing on cy.
+  function dome(group, material, cx, cy, cz, r) {
+    if (activeStyle && activeStyle.voxel) {
+      return box(group, material, cx, cy + r / 2, cz, r * 2, r, r * 2);
+    }
+    var geo = new global.THREE.SphereGeometry(r, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+    var m = new global.THREE.Mesh(geo, material);
+    m.position.set(cx, cy, cz);
+    m.castShadow = true;
+    group.add(m);
+    return m;
+  }
+
   // ------------------------------------------------------------ styles
   // ARCHITECTURE — named models, style decides the art.
   //
@@ -365,78 +404,148 @@
     if (style.studs) addStuds(group);
   }
 
+  // Item 14: builders are rounded, multi-part models (soft sofa with
+  // cushions and throw pillows, proper coffee table, rug, dome-shade
+  // lamp, leafy monstera, TV console with a TV) — the shape the Sims
+  // preview showed — not plain boxes. The helpers ball/capsule/dome
+  // give the rounded forms; style only changes palette/material.
   var BUILDERS = {
     sofa: function (g, w, h, color) {
-      var f = mat(color), d = mat(shade(color, -18));
-      box(g, f, w / 2, 0.22, h / 2, w, 0.44, h);            // seat base
-      box(g, d, w / 2, 0.55, 0.09, w, 0.62, 0.18);          // backrest
-      box(g, d, 0.09, 0.5, h / 2, 0.18, 0.5, h);            // left arm
-      box(g, d, w - 0.09, 0.5, h / 2, 0.18, 0.5, h);        // right arm
-      box(g, mat('#e8e2d4'), w / 2, 0.45, h / 2, w - 0.5, 0.08, h - 0.3); // cushions
+      var f = mat(color), d = mat(shade(color, -18)), cushion = mat('#e8e2d4');
+      // Soft, rounded seat base: a capsule squashed flat, plus a box core.
+      capsule(g, f, w / 2, 0.3, h / 2, 0.2, Math.max(0.05, w - 0.6)).rotation.z = Math.PI / 2;
+      box(g, f, w / 2, 0.2, h / 2, w - 0.1, 0.4, h - 0.1);
+      // Two seat cushions, slightly rounded.
+      ball(g, cushion, w / 2 - w * 0.24, 0.42, h / 2, 0.16);
+      ball(g, cushion, w / 2 + w * 0.24, 0.42, h / 2, 0.16);
+      box(g, cushion, w / 2 - w * 0.24, 0.42, h / 2, w * 0.4, 0.12, h - 0.3);
+      box(g, cushion, w / 2 + w * 0.24, 0.42, h / 2, w * 0.4, 0.12, h - 0.3);
+      // Rounded backrest and arms.
+      capsule(g, d, w / 2, 0.6, 0.08, 0.16, Math.max(0.05, w - 0.5)).rotation.z = Math.PI / 2;
+      box(g, d, w / 2, 0.55, 0.09, w, 0.5, 0.18);
+      capsule(g, d, 0.1, 0.55, h / 2, 0.14, Math.max(0.05, h - 0.4)).rotation.x = Math.PI / 2;
+      capsule(g, d, w - 0.1, 0.55, h / 2, 0.14, Math.max(0.05, h - 0.4)).rotation.x = Math.PI / 2;
+      // Throw pillows, tipped back against the arms.
+      var p1 = ball(g, mat('#e8b4b8'), w * 0.2, 0.52, h / 2, 0.11);
+      p1.scale.set(1, 1.15, 0.55); p1.rotation.z = 0.35;
+      var p2 = ball(g, mat('#7ba05b'), w * 0.8, 0.52, h / 2, 0.11);
+      p2.scale.set(1, 1.15, 0.55); p2.rotation.z = -0.35;
+      // Short wooden feet.
+      [[0.12, 0.12], [w - 0.12, 0.12], [0.12, h - 0.12], [w - 0.12, h - 0.12]].forEach(function (p) {
+        box(g, mat('#5b4636'), p[0], 0.03, p[1], 0.06, 0.06, 0.06);
+      });
     },
     loveseat: 'sofa',
     armchair: 'sofa',
     chair: function (g, w, h, color) {
       var f = mat(color);
+      // Rounded seat and a curved backrest.
+      ball(g, f, w / 2, 0.26, h / 2, Math.min(w, h) * 0.42).scale.y = 0.35;
       box(g, f, w / 2, 0.24, h / 2, w, 0.08, h);
-      box(g, f, w / 2, 0.5, 0.06, w, 0.55, 0.08);
+      var back = capsule(g, f, w / 2, 0.52, 0.06, Math.min(w, h) * 0.22, 0.18);
+      back.rotation.x = -0.18;
       [[0.06, 0.06], [w - 0.06, 0.06], [0.06, h - 0.06], [w - 0.06, h - 0.06]].forEach(function (p) {
         box(g, mat('#5b4636'), p[0], 0.12, p[1], 0.05, 0.24, 0.05);
       });
     },
     bench: function (g, w, h, color) {
+      capsule(g, mat(color), w / 2, 0.28, h / 2, 0.12, Math.max(0.05, w - 0.4)).rotation.z = Math.PI / 2;
       box(g, mat(color), w / 2, 0.24, h / 2, w, 0.08, h);
       box(g, mat('#5b4636'), 0.08, 0.12, h / 2, 0.06, 0.24, h - 0.1);
       box(g, mat('#5b4636'), w - 0.08, 0.12, h / 2, 0.06, 0.24, h - 0.1);
     },
     stool: function (g, w, h, color) {
-      cyl(g, mat(color), w / 2, 0.32, h / 2, w * 0.45, w * 0.45, 0.08, 16);
+      dome(g, mat(color), w / 2, 0.3, h / 2, w * 0.45);
+      cyl(g, mat(color), w / 2, 0.3, h / 2, w * 0.45, w * 0.4, 0.08, 16);
       cyl(g, mat('#5b4636'), w / 2, 0.16, h / 2, 0.04, 0.04, 0.28, 10);
+      ball(g, mat('#5b4636'), w / 2, 0.02, h / 2, 0.05);
     },
     table: function (g, w, h, color) {
-      box(g, mat(color), w / 2, 0.74, h / 2, w, 0.06, h);
+      // Rounded slab top on four turned legs.
+      capsule(g, mat(color), w / 2, 0.74, h / 2, 0.04, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
+      box(g, mat(color), w / 2, 0.74, h / 2, w, 0.05, h);
       [[0.07, 0.07], [w - 0.07, 0.07], [0.07, h - 0.07], [w - 0.07, h - 0.07]].forEach(function (p) {
-        box(g, mat('#5b4636'), p[0], 0.36, p[1], 0.07, 0.72, 0.07);
+        cyl(g, mat('#5b4636'), p[0], 0.36, p[1], 0.045, 0.035, 0.72, 10);
+        ball(g, mat('#5b4636'), p[0], 0.03, p[1], 0.045);
       });
     },
-    coffee_table: 'table',
+    coffee_table: function (g, w, h, color) {
+      // Low rounded top, a lower shelf, a book and a mug on top.
+      capsule(g, mat(color), w / 2, 0.34, h / 2, 0.045, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
+      box(g, mat(color), w / 2, 0.34, h / 2, w, 0.05, h);
+      box(g, mat(shade(color, -25)), w / 2, 0.12, h / 2, w - 0.15, 0.04, h - 0.15);
+      [[0.08, 0.08], [w - 0.08, 0.08], [0.08, h - 0.08], [w - 0.08, h - 0.08]].forEach(function (p) {
+        cyl(g, mat('#5b4636'), p[0], 0.17, p[1], 0.03, 0.025, 0.3, 8);
+      });
+      box(g, mat('#a6341f'), w * 0.3, 0.39, h / 2, 0.28, 0.03, 0.2);
+      box(g, mat('#e8e2d4'), w * 0.3, 0.41, h / 2, 0.26, 0.02, 0.18);
+      cyl(g, mat('#f4f4f4'), w * 0.68, 0.42, h / 2, 0.045, 0.04, 0.09, 12);
+    },
     side_table: 'table',
     desk: 'table',
     console_table: 'table',
     bed: function (g, w, h, color) {
-      box(g, mat('#6f5b43'), w / 2, 0.18, h / 2, w, 0.36, h);          // frame
-      box(g, mat('#f1efe8'), w / 2, 0.42, h / 2 + 0.06, w - 0.08, 0.18, h - 0.14); // mattress
-      box(g, mat(color), w / 2, 0.5, h / 2 + 0.2, w - 0.08, 0.08, h * 0.55);      // blanket
-      box(g, mat('#ffffff'), w / 2, 0.55, 0.14, w - 0.3, 0.1, 0.22);   // pillow
-      box(g, mat('#6f5b43'), w / 2, 0.55, 0.03, w, 0.75, 0.08);        // headboard
+      // Wooden frame, rounded mattress, blanket, two pillows, headboard.
+      box(g, mat('#6f5b43'), w / 2, 0.18, h / 2, w, 0.36, h);
+      ball(g, mat('#f1efe8'), w / 2, 0.42, h / 2 + 0.06, Math.min(w, h) * 0.3).scale.set(1.4, 0.35, 2.4);
+      box(g, mat('#f1efe8'), w / 2, 0.42, h / 2 + 0.06, w - 0.08, 0.18, h - 0.14);
+      capsule(g, mat(color), w / 2, 0.5, h / 2 + 0.25, 0.1, Math.max(0.05, w - 0.5)).rotation.z = Math.PI / 2;
+      box(g, mat(color), w / 2, 0.5, h / 2 + 0.2, w - 0.08, 0.08, h * 0.55);
+      ball(g, mat('#ffffff'), w / 2 - w * 0.22, 0.55, 0.14, 0.12).scale.set(1.3, 0.45, 1);
+      ball(g, mat('#ffffff'), w / 2 + w * 0.22, 0.55, 0.14, 0.12).scale.set(1.3, 0.45, 1);
+      box(g, mat('#ffffff'), w / 2, 0.55, 0.14, w - 0.3, 0.1, 0.22);
+      capsule(g, mat('#6f5b43'), w / 2, 0.62, 0.03, 0.09, Math.max(0.05, w - 0.4)).rotation.z = Math.PI / 2;
+      box(g, mat('#6f5b43'), w / 2, 0.55, 0.03, w, 0.75, 0.08);
     },
     bed_single: 'bed',
     nightstand: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.28, h / 2, w, 0.56, h);
       box(g, mat('#d8cfc0'), w / 2, 0.4, h / 2 + 0.02, w - 0.1, 0.02, 0.05);
+      ball(g, mat('#8a6f4d'), w / 2, 0.4, h / 2 + 0.03, 0.03);
+      cyl(g, mat('#f4f4f4'), w * 0.3, 0.6, h * 0.3, 0.05, 0.04, 0.08, 10);
     },
     wardrobe: function (g, w, h, color) {
+      // Rounded top edge, two doors with knobs, a plinth.
       box(g, mat(color), w / 2, 1.0, h / 2, w, 2.0, h);
+      capsule(g, mat(shade(color, -8)), w / 2, 1.98, h / 2, 0.06, Math.max(0.05, w - 0.3)).rotation.z = Math.PI / 2;
+      box(g, mat(shade(color, -12)), w / 2, 1.0, h / 2 + 0.01, w - 0.08, 1.8, 0.02);
       box(g, mat(shade(color, -20)), w / 2, 1.0, 0.02, 0.03, 1.8, 0.02);
+      ball(g, mat('#d8cfc0'), w / 2 - 0.06, 1.0, h / 2 + 0.04, 0.03);
+      ball(g, mat('#d8cfc0'), w / 2 + 0.06, 1.0, h / 2 + 0.04, 0.03);
+      box(g, mat(shade(color, -30)), w / 2, 0.05, h / 2, w - 0.04, 0.1, h - 0.04);
     },
     dresser: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.45, h / 2, w, 0.9, h);
+      capsule(g, mat(shade(color, 8)), w / 2, 0.88, h / 2, 0.04, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
       for (var i = 0; i < 3; i++) {
         box(g, mat(shade(color, 12)), w / 2, 0.2 + i * 0.28, 0.02, w - 0.1, 0.02, 0.04);
+        ball(g, mat('#8a6f4d'), w / 2, 0.2 + i * 0.28, h / 2 + 0.03, 0.025);
       }
     },
     bookshelf: function (g, w, h, color) {
       var f = mat(color);
       box(g, f, w / 2, 0.9, h / 2, w, 1.8, h);
+      capsule(g, mat(shade(color, -15)), w / 2, 1.78, h / 2, 0.05, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
       for (var s = 0; s < 3; s++) {
-        box(g, mat('#c9a86a'), w / 2, 0.5 + s * 0.5, h / 2, w - 0.14, 0.22, h - 0.14);
+        // A row of books, varied heights and colours.
+        var n = 5;
+        for (var b = 0; b < n; b++) {
+          var bh = 0.2 + ((b * 7 + s * 3) % 4) * 0.02;
+          var bc = ['#a6341f', '#2e5e8c', '#7ba05b', '#d9a441', '#6b4f8a'][(b + s) % 5];
+          box(g, mat(bc), 0.12 + (b + 0.5) * (w - 0.24) / n, 0.38 + s * 0.5 + bh / 2, h / 2,
+            (w - 0.24) / n - 0.02, bh, h - 0.2);
+        }
       }
+      // A small plant on the top shelf.
+      ball(g, mat('#3f7d3a'), w * 0.8, 1.62, h / 2, 0.08);
     },
     cabinet: 'dresser',
     chest: 'dresser',
     counter: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.45, h / 2, w, 0.9, h);
+      capsule(g, mat('#e8e6e1'), w / 2, 0.93, h / 2, 0.03, Math.max(0.05, w - 0.1)).rotation.z = Math.PI / 2;
       box(g, mat('#e8e6e1'), w / 2, 0.93, h / 2, w + 0.04, 0.06, h + 0.04);
+      ball(g, mat('#8a6f4d'), w / 2, 0.48, h / 2 + 0.02, 0.025);
     },
     island: 'counter',
     stove: function (g, w, h, color) {
@@ -444,101 +553,172 @@
       box(g, mat('#1f2937'), w / 2, 0.91, h / 2, w - 0.06, 0.02, h - 0.06);
       [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(function (s) {
         cyl(g, mat('#111827'), w / 2 + s[0] * w * 0.28, 0.93, h / 2 + s[1] * h * 0.28, 0.09, 0.09, 0.02, 16);
+        cyl(g, mat('#4b5563'), w / 2 + s[0] * w * 0.28, 0.94, h / 2 + s[1] * h * 0.28, 0.06, 0.06, 0.01, 16);
       });
+      box(g, mat('#1f2937'), w / 2, 0.45, h / 2 + 0.01, w - 0.1, 0.35, 0.02);
     },
     fridge: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.95, h / 2, w, 1.9, h);
+      capsule(g, mat(shade(color, 10)), w / 2, 1.86, h / 2, 0.05, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
       box(g, mat('#9ca3af'), w / 2, 1.05, 0.02, 0.04, 0.7, 0.02);
+      ball(g, mat('#4b5563'), w / 2 - 0.08, 1.05, h / 2 + 0.03, 0.03);
+      ball(g, mat('#4b5563'), w / 2 + 0.08, 1.05, h / 2 + 0.03, 0.03);
     },
     sink: function (g, w, h, color) {
       box(g, mat('#8a929c'), w / 2, 0.45, h / 2, w, 0.9, h);
       box(g, mat(color), w / 2, 0.9, h / 2, w - 0.1, 0.04, h - 0.1);
       cyl(g, mat('#6b7280'), w / 2, 1.1, 0.05, 0.03, 0.03, 0.35, 8);
+      ball(g, mat('#6b7280'), w / 2, 1.28, 0.05, 0.035);
+      cyl(g, mat('#9ca3af'), w / 2, 0.92, h / 2, w * 0.3, w * 0.26, 0.04, 14);
     },
     bathtub: function (g, w, h, color) {
+      // Rounded rim, inner basin, a tap.
+      ball(g, mat('#ffffff'), w / 2, 0.28, h / 2, Math.min(w, h) * 0.32).scale.set(1.6, 0.5, 2.6);
       box(g, mat('#ffffff'), w / 2, 0.28, h / 2, w, 0.56, h);
       box(g, mat(color), w / 2, 0.5, h / 2, w - 0.14, 0.1, h - 0.14);
+      cyl(g, mat('#9ca3af'), w / 2, 0.75, 0.06, 0.03, 0.03, 0.3, 8);
+      ball(g, mat('#9ca3af'), w / 2, 0.9, 0.06, 0.04);
     },
     toilet: function (g, w, h, color) {
       box(g, mat('#ffffff'), w / 2, 0.35, 0.12, w, 0.7, 0.22);
       cyl(g, mat('#ffffff'), w / 2, 0.22, h / 2 + 0.1, w * 0.42, w * 0.34, 0.44, 16);
+      ball(g, mat('#ffffff'), w / 2, 0.42, h / 2 + 0.1, w * 0.3).scale.y = 0.4;
+      cyl(g, mat('#9ca3af'), w / 2, 0.78, 0.06, 0.025, 0.025, 0.1, 8);
     },
     vanity: 'counter',
     floor_lamp: function (g, w, h, color) {
-      cyl(g, mat('#4b5563'), w / 2, 0.02, h / 2, 0.16, 0.18, 0.04, 16);
+      // Dome shade on a slim pole, round base, a warm bulb glow.
+      dome(g, mat(color), w / 2, 1.55, h / 2, 0.2);
+      cyl(g, mat(color), w / 2, 1.55, h / 2, 0.2, 0.14, 0.3, 16);
       cyl(g, mat('#4b5563'), w / 2, 0.8, h / 2, 0.025, 0.025, 1.6, 8);
-      cyl(g, mat(color), w / 2, 1.7, h / 2, 0.2, 0.14, 0.3, 16);
+      cyl(g, mat('#4b5563'), w / 2, 0.02, h / 2, 0.16, 0.18, 0.04, 16);
+      ball(g, mat('#ffd9a0'), w / 2, 1.62, h / 2, 0.07);
     },
     table_lamp: function (g, w, h, color) {
-      cyl(g, mat(color), w / 2, 0.3, h / 2, 0.12, 0.09, 0.22, 14);
-      cyl(g, mat('#4b5563'), w / 2, 0.12, h / 2, 0.02, 0.02, 0.2, 8);
+      dome(g, mat(color), w / 2, 0.2, h / 2, 0.12);
+      cyl(g, mat(color), w / 2, 0.2, h / 2, 0.12, 0.09, 0.22, 14);
+      cyl(g, mat('#4b5563'), w / 2, 0.08, h / 2, 0.02, 0.02, 0.16, 8);
+      ball(g, mat('#ffd9a0'), w / 2, 0.26, h / 2, 0.05);
     },
     pendant: function (g, w, h, color) {
       cyl(g, mat('#4b5563'), w / 2, 2.2, h / 2, 0.015, 0.015, 0.8, 6);
-      cyl(g, mat(color), w / 2, 1.75, h / 2, 0.18, 0.1, 0.25, 16);
+      dome(g, mat(color), w / 2, 1.55, h / 2, 0.18);
+      cyl(g, mat(color), w / 2, 1.55, h / 2, 0.18, 0.1, 0.25, 16);
+      ball(g, mat('#ffd9a0'), w / 2, 1.62, h / 2, 0.06);
     },
     plant: function (g, w, h, color) {
+      // Terracotta pot, a cluster of round leaves (monstera-ish).
       cyl(g, mat('#a16207'), w / 2, 0.16, h / 2, w * 0.32, w * 0.26, 0.32, 14);
+      cyl(g, mat(shade('#a16207', 20)), w / 2, 0.3, h / 2, w * 0.32, w * 0.32, 0.04, 14);
       var leaf = mat(color);
       var r = Math.min(w, h) * 0.42;
       if (activeStyle && activeStyle.voxel) {
         box(g, leaf, w / 2, 0.62, h / 2, r * 2, r * 2 * 1.25, r * 2);
+        box(g, leaf, w / 2 - r * 0.4, 0.5, h / 2, r, r, r);
+        box(g, leaf, w / 2 + r * 0.4, 0.5, h / 2, r, r, r);
       } else {
         var s = new global.THREE.Mesh(new global.THREE.SphereGeometry(r, 12, 10), leaf);
         s.position.set(w / 2, 0.62, h / 2);
         s.scale.y = 1.25;
         s.castShadow = true;
         g.add(s);
+        // Leafy blobs around the main one.
+        [[-0.35, 0.5, -0.2], [0.35, 0.48, 0.15], [0, 0.78, -0.25], [-0.2, 0.45, 0.35], [0.25, 0.55, -0.35]].forEach(function (p) {
+          var b = ball(g, leaf, w / 2 + p[0] * r, p[1] * r + 0.3, h / 2 + p[2] * r, r * 0.45);
+          b.scale.y = 1.3;
+        });
+        // A few thin stems.
+        cyl(g, mat('#3f7d3a'), w / 2 - 0.05, 0.45, h / 2, 0.015, 0.015, 0.35, 6);
+        cyl(g, mat('#3f7d3a'), w / 2 + 0.05, 0.42, h / 2 + 0.04, 0.015, 0.015, 0.3, 6);
       }
     },
     floor_plant: 'plant',
     hanging_plant: 'plant',
     tv: function (g, w, h, color) {
+      // Slim TV on a stand: dark bezel, glowing screen, two feet.
       box(g, mat(color), w / 2, 0.75, h / 2, w, 0.75, 0.06);
+      capsule(g, mat(color), w / 2, 1.1, h / 2, 0.03, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
       box(g, mat('#0e7490'), w / 2, 0.75, h / 2 + 0.04, w - 0.1, 0.6, 0.02);
+      ball(g, mat('#7dd3fc'), w / 2 - w * 0.2, 0.75, h / 2 + 0.05, 0.04);
+      box(g, mat('#1f2937'), w / 2 - w * 0.3, 0.32, h / 2, 0.25, 0.08, 0.04);
+      box(g, mat('#1f2937'), w / 2 + w * 0.3, 0.32, h / 2, 0.25, 0.08, 0.04);
     },
-    tv_console: 'dresser',
+    tv_console: function (g, w, h, color) {
+      // Low console with doors, a TV on top, and a soundbar.
+      box(g, mat(color), w / 2, 0.32, h / 2, w, 0.64, h);
+      capsule(g, mat(shade(color, 8)), w / 2, 0.62, h / 2, 0.04, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
+      box(g, mat(shade(color, -15)), w / 2, 0.32, h / 2 + 0.01, w - 0.08, 0.5, 0.02);
+      box(g, mat(shade(color, -20)), w / 2, 0.32, 0.02, 0.03, 0.5, 0.02);
+      ball(g, mat('#8a6f4d'), w / 2 - 0.06, 0.32, h / 2 + 0.03, 0.025);
+      ball(g, mat('#8a6f4d'), w / 2 + 0.06, 0.32, h / 2 + 0.03, 0.025);
+      // The TV itself, standing on the console.
+      box(g, mat('#1f2937'), w / 2, 0.78, h / 2, w * 0.85, 0.5, 0.05);
+      box(g, mat('#0e7490'), w / 2, 0.78, h / 2 + 0.03, w * 0.8, 0.42, 0.02);
+      ball(g, mat('#7dd3fc'), w / 2 - w * 0.2, 0.78, h / 2 + 0.04, 0.03);
+      // A slim soundbar under the TV.
+      capsule(g, mat('#111827'), w / 2, 0.68, h / 2 + 0.08, 0.02, Math.max(0.05, w * 0.7)).rotation.z = Math.PI / 2;
+    },
     speaker: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.35, h / 2, w, 0.7, h);
       cyl(g, mat('#111827'), w / 2, 0.45, 0.02, 0.09, 0.09, 0.02, 14);
+      cyl(g, mat('#111827'), w / 2, 0.25, 0.02, 0.06, 0.06, 0.02, 14);
+      ball(g, mat('#4b5563'), w / 2, 0.68, h / 2, 0.04);
     },
     printer: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.22, h / 2, w, 0.44, h);
+      capsule(g, mat(shade(color, 10)), w / 2, 0.44, h / 2, 0.03, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
       box(g, mat('#e5e7eb'), w / 2, 0.46, h / 2, w - 0.1, 0.04, h - 0.1);
+      box(g, mat('#f4f4f4'), w * 0.3, 0.48, h / 2, 0.2, 0.02, 0.12);
     },
     rug: function (g, w, h, color) {
-      box(g, mat(color), w / 2, 0.015, h / 2, w, 0.03, h);
-      box(g, mat(shade(color, -15)), w / 2, 0.02, h / 2, w - 0.2, 0.032, h - 0.2);
+      // A round patterned rug: a flat cylinder (disc) with a border
+      // ring and a centre medallion, like the Sims preview's rug.
+      cyl(g, mat(color), w / 2, 0.015, h / 2, Math.min(w, h) / 2, Math.min(w, h) / 2, 0.03, 24);
+      cyl(g, mat(shade(color, -15)), w / 2, 0.017, h / 2, Math.min(w, h) / 2 - 0.1, Math.min(w, h) / 2 - 0.1, 0.032, 24);
+      cyl(g, mat(shade(color, 12)), w / 2, 0.019, h / 2, Math.min(w, h) * 0.28, Math.min(w, h) * 0.28, 0.034, 24);
+      ball(g, mat(shade(color, -20)), w / 2, 0.02, h / 2, Math.min(w, h) * 0.12).scale.y = 0.15;
     },
     mirror: function (g, w, h, color) {
       box(g, mat('#9ca3af'), w / 2, 0.9, h / 2, w, 1.6, 0.06);
+      dome(g, mat(color), w / 2, 0.5, h / 2 + 0.05, w * 0.4);
       box(g, mat(color), w / 2, 0.9, h / 2 + 0.04, w - 0.08, 1.45, 0.02);
+      ball(g, mat('#dbeafe'), w / 2, 1.1, h / 2 + 0.05, 0.08);
     },
     artwork: function (g, w, h, color) {
       box(g, mat('#6b543a'), w / 2, 0.9, h / 2, w, 1.0, 0.06);
       box(g, mat(color), w / 2, 0.9, h / 2 + 0.04, w - 0.1, 0.85, 0.02);
+      ball(g, mat(shade(color, 25)), w / 2 - 0.1, 0.95, h / 2 + 0.05, 0.07);
+      ball(g, mat(shade(color, -25)), w / 2 + 0.12, 0.8, h / 2 + 0.05, 0.06);
     },
     dog_bed: function (g, w, h, color) {
-      box(g, mat(color), w / 2, 0.1, h / 2, w, 0.2, h);
-      box(g, mat(shade(color, -20)), w / 2, 0.2, h / 2, w - 0.16, 0.1, h - 0.16);
+      // Round cushion with a raised bolster rim.
+      cyl(g, mat(color), w / 2, 0.1, h / 2, Math.min(w, h) * 0.42, Math.min(w, h) * 0.46, 0.2, 18);
+      ball(g, mat(shade(color, -20)), w / 2, 0.18, h / 2, Math.min(w, h) * 0.3).scale.y = 0.4;
+      capsule(g, mat(shade(color, -20)), w / 2, 0.2, h / 2, 0.06, Math.max(0.05, Math.min(w, h) - 0.3)).rotation.z = Math.PI / 2;
     },
     cat_tree: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.05, h / 2, w, 0.1, h);
       cyl(g, mat('#8a6f4d'), w / 2, 0.6, h / 2, 0.05, 0.05, 1.1, 8);
       box(g, mat(color), w / 2, 1.2, h / 2, w * 0.8, 0.08, h * 0.8);
+      dome(g, mat(color), w / 2, 1.26, h / 2, w * 0.3);
+      ball(g, mat('#d8cfc0'), w / 2, 0.8, h / 2 + 0.1, 0.06);
     },
     laundry: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.3, h / 2, w, 0.6, h);
+      capsule(g, mat(shade(color, 10)), w / 2, 0.58, h / 2, 0.03, Math.max(0.05, w - 0.2)).rotation.z = Math.PI / 2;
       box(g, mat(shade(color, -15)), w / 2, 0.6, h / 2, w - 0.08, 0.04, h - 0.08);
+      ball(g, mat('#8a6f4d'), w / 2, 0.6, h / 2 + 0.03, 0.03);
     },
     media_player: function (g, w, h, color) {
       // Small speaker puck (Google Mini / Sonos Amp as a dark box).
       cyl(g, mat(color), w / 2, 0.09, h / 2, w * 0.42, w * 0.46, 0.18, 18);
       cyl(g, mat('#9ca3af'), w / 2, 0.185, h / 2, w * 0.3, w * 0.3, 0.02, 18);
+      ball(g, mat('#4b5563'), w / 2, 0.2, h / 2, 0.04);
     },
     sensor: function (g, w, h, color) {
       box(g, mat(color), w / 2, 0.2, h / 2, w, 0.4, h);
       box(g, mat('#e5e7eb'), w / 2, 0.42, h / 2, w - 0.12, 0.03, h - 0.12);
+      ball(g, mat('#10b981'), w / 2, 0.44, h / 2, 0.03);
     },
     light: 'table_lamp',
     switch: 'generic',
