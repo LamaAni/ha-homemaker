@@ -17,8 +17,10 @@
   var G = global.HomemakerGeom;
   var Catalog = global.HomemakerCatalog;
   var HA = global.HomemakerHA;
+  var Scene = global.HomemakerScene;
 
   var LS_KEY = 'homemaker-base-v1';
+  var LS_META_KEY = 'homemaker-base-v1-meta';
   var NUDGE = 0.05; // arrow-key nudge, metres — never snaps to grid
   var SNAP_DEFAULT = 0.5;
 
@@ -44,6 +46,18 @@
   var undoStack = [];
   var redoStack = [];
   var nudgeCoalesce = false; // one undo step per burst of arrow keys
+  var clipboard = null; // copied objects [{kind, obj}] for copy / paste
+
+  // Inspector panel visibility (module scope so the context menu's
+  // "Properties" action can open it).
+  var panelVisible = true;
+  function setPanel(v) {
+    panelVisible = v;
+    $('inspector').classList.toggle('hidden', !v);
+    $('edgeTab').classList.toggle('hidden', v);
+    $('btnPanel').setAttribute('aria-pressed', v ? 'true' : 'false');
+    if (view) view.resize();
+  }
 
   var floor = function () { return state.data.floors[state.floorIndex]; };
 
@@ -99,7 +113,10 @@
   }
 
   function saveLocal() {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(state.data)); } catch (e) { /* private mode */ }
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(state.data));
+      localStorage.setItem(LS_META_KEY, JSON.stringify({ savedAt: new Date().toISOString() }));
+    } catch (e) { /* private mode */ }
   }
 
   function loadLocal() {
@@ -107,6 +124,28 @@
       var raw = localStorage.getItem(LS_KEY);
       return raw ? JSON.parse(raw) : null;
     } catch (e) { return null; }
+  }
+
+  /** When a plan was saved (localStorage), as an ISO timestamp or null. */
+  function loadLocalSavedAt() {
+    try {
+      var raw = localStorage.getItem(LS_META_KEY);
+      var meta = raw ? JSON.parse(raw) : null;
+      return meta && meta.savedAt ? meta.savedAt : null;
+    } catch (e) { return null; }
+  }
+
+  /** Fill in missing item heights (old files predate the height field). */
+  function normalizeData(d) {
+    if (!d || !Array.isArray(d.floors)) return d;
+    d.floors.forEach(function (f) {
+      (f.items || []).forEach(function (it) {
+        if (typeof it.height !== 'number' || it.height <= 0) {
+          it.height = Scene ? Scene.effectiveHeight(it) : 0.6;
+        }
+      });
+    });
+    return d;
   }
 
   function newEmptyFloor(name, level) {
@@ -118,26 +157,85 @@
 
   // ------------------------------------------------------- data loading
 
+  var HUB_API = 'api/plan'; // same origin, proxied to the hub save service
+
   function validateBase(d) {
     return d && d.version === 1 && Array.isArray(d.floors) && d.floors.length > 0;
   }
 
   function loadData() {
     var local = loadLocal();
-    if (local && validateBase(local)) {
-      state.data = local;
-      return Promise.resolve('local');
-    }
-    return fetch('data/apartment.json')
-      .then(function (r) { if (!r.ok) throw new Error('no base file'); return r.json(); })
-      .then(function (d) {
-        if (!validateBase(d)) throw new Error('bad base file');
-        state.data = d;
-        return 'default';
+    var localOk = local && validateBase(local);
+    var localAt = loadLocalSavedAt();
+    // The hub holds the server-side save. If it exists and is at least
+    // as new as the browser copy, it wins; otherwise the browser copy
+    // (newer local edits) wins. Offline, the browser copy wins.
+    return fetch(HUB_API)
+      .then(function (r) {
+        if (!r.ok) throw new Error('no hub plan');
+        return r.json().then(function (d) {
+          return { plan: d, savedAt: r.headers.get('X-Saved-At') };
+        });
+      })
+      .then(function (hub) {
+        if (!validateBase(hub.plan)) throw new Error('bad hub plan');
+        var hubNewer = !localOk || !localAt || !hub.savedAt || hub.savedAt >= localAt;
+        if (hubNewer) {
+          state.data = normalizeData(hub.plan);
+          saveLocal(); // keep the browser cache in sync
+          return 'hub';
+        }
+        state.data = normalizeData(local);
+        return 'local';
       })
       .catch(function () {
-        state.data = { version: 1, name: 'New Home', units: 'm', floors: [newEmptyFloor('Ground Floor', 0)] };
-        return 'empty';
+        if (localOk) {
+          state.data = normalizeData(local);
+          return 'local';
+        }
+        return fetch('data/apartment.json')
+          .then(function (r) { if (!r.ok) throw new Error('no base file'); return r.json(); })
+          .then(function (d) {
+            if (!validateBase(d)) throw new Error('bad base file');
+            state.data = normalizeData(d);
+            return 'default';
+          })
+          .catch(function () {
+            state.data = { version: 1, name: 'New Home', units: 'm', floors: [newEmptyFloor('Ground Floor', 0)] };
+            return 'empty';
+          });
+      });
+  }
+
+  /** Where the plan was saved, shown in the status bar. */
+  function setSaveStatus(text) {
+    var el = $('saveStatus');
+    if (el) el.textContent = text;
+  }
+
+  /** Save the plan to the hub (server-side) and to this browser. */
+  function saveToHub() {
+    setSaveStatus('Saving to the hub…');
+    return fetch(HUB_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state.data),
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error('server said ' + r.status);
+        return r.json();
+      })
+      .then(function (res) {
+        saveLocal();
+        var when = res && res.savedAt ? new Date(res.savedAt) : new Date();
+        var label = 'Saved to the hub · ' + when.toTimeString().slice(0, 5);
+        setSaveStatus(label);
+        toast(label);
+      })
+      .catch(function (e) {
+        saveLocal();
+        setSaveStatus('Save to the hub failed — kept in this browser');
+        toast('Could not save to the hub (' + e.message + '). Your plan is still saved in this browser.', 5000);
       });
   }
 
@@ -285,47 +383,198 @@
     toast('Deleted');
   }
 
-  function duplicateSelection() {
-    if (!state.selection.length) return;
-    snapshot();
-    var f = floor();
-    var copies = [];
+  // ------------------------------------------------------- clipboard
+
+  /** Copy the current selection to the clipboard (a deep clone). */
+  function copySelection() {
+    if (!state.selection.length) return false;
+    clipboard = [];
     state.selection.forEach(function (sel) {
-      if (sel.kind !== 'item') return; // v1: duplicate items only
-      var it = findSelected('item', sel.id);
-      if (!it) return;
-      var copy = G.deepClone(it);
-      copy.id = G.uid('item');
-      copy.name = it.name + ' copy';
-      copy.x += 0.25; copy.y += 0.25;
-      f.items.push(copy);
-      copies.push({ kind: 'item', id: copy.id });
+      var obj = findSelected(sel.kind, sel.id);
+      if (obj) clipboard.push({ kind: sel.kind, obj: G.deepClone(obj) });
     });
-    if (copies.length) {
-      state.selection = copies;
-      saveLocal();
-      renderAll();
-      toast('Duplicated');
-    } else {
-      undoStack.pop(); // nothing duplicated — drop the snapshot
-      updateUndoButtons();
-    }
+    if (clipboard.length) toast('Copied ' + clipboard.length + (clipboard.length === 1 ? ' object' : ' objects'));
+    return clipboard.length > 0;
   }
 
-  function rotateSelection() {
+  /** Paste the clipboard: new ids, offset +0.2 m, selects the copies. */
+  function pasteClipboard() {
+    if (!clipboard || !clipboard.length) return;
+    if (state.mode !== 'edit') return;
+    var f = floor();
+    var copies = [];
+    snapshot();
+    clipboard.forEach(function (entry) {
+      var copy = G.deepClone(entry.obj);
+      copy.id = G.uid();
+      if (copy.name) copy.name += ' copy';
+      if (entry.kind === 'item' || entry.kind === 'stairs' || entry.kind === 'opening') {
+        copy.x += 0.2; copy.y += 0.2;
+      } else if (entry.kind === 'wall') {
+        copy.x1 += 0.2; copy.y1 += 0.2; copy.x2 += 0.2; copy.y2 += 0.2;
+      } else if (entry.kind === 'room') {
+        copy.points = copy.points.map(function (p) { return [p[0] + 0.2, p[1] + 0.2]; });
+      }
+      if (entry.kind === 'opening') snapOpeningToWall(copy, f);
+      if (entry.kind === 'item') f.items.push(copy);
+      else if (entry.kind === 'wall') f.walls.push(copy);
+      else if (entry.kind === 'room') f.rooms.push(copy);
+      else if (entry.kind === 'stairs') f.stairs.push(copy);
+      else if (entry.kind === 'opening') f.openings.push(copy);
+      copies.push({ kind: entry.kind, id: copy.id });
+    });
+    state.selection = copies;
+    updateViewSelection();
+    saveLocal(); renderAll(); updateInspector();
+    toast('Pasted');
+  }
+
+  function cutSelection() {
+    if (state.mode !== 'edit') return;
+    if (copySelection()) deleteSelection();
+  }
+
+  function duplicateSelection() {
+    if (state.mode !== 'edit') return;
+    if (copySelection()) pasteClipboard();
+  }
+
+  /** Snap an opening onto its nearest wall (used when pasting one). */
+  function snapOpeningToWall(o, f) {
+    var rad = (o.angle || 0) * Math.PI / 180;
+    var cx = o.x + Math.cos(rad) * o.length / 2;
+    var cy = o.y + Math.sin(rad) * o.length / 2;
+    var best = null, bestD = Infinity, bestT = 0;
+    (f.walls || []).forEach(function (w) {
+      var len = G.wallLength(w);
+      if (len <= 0) return;
+      var t = G.clamp(((cx - w.x1) * (w.x2 - w.x1) + (cy - w.y1) * (w.y2 - w.y1)) / (len * len), 0, 1);
+      var px = w.x1 + (w.x2 - w.x1) * t, py = w.y1 + (w.y2 - w.y1) * t;
+      var d = G.dist(cx, cy, px, py);
+      if (d < bestD) { bestD = d; best = w; bestT = t; }
+    });
+    if (!best || bestD > 0.5) return false;
+    var ang = G.wallAngleDeg(best);
+    var len = G.wallLength(best);
+    var ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
+    var tc = G.clamp(bestT * len, o.length / 2, Math.max(o.length / 2, len - o.length / 2));
+    var ncx = best.x1 + ux * tc, ncy = best.y1 + uy * tc;
+    o.angle = Math.round(ang);
+    o.x = Math.round((ncx - ux * o.length / 2) * 1000) / 1000;
+    o.y = Math.round((ncy - uy * o.length / 2) * 1000) / 1000;
+    return true;
+  }
+
+  /** Select everything selectable in the current mode. */
+  function selectAll() {
+    var f = floor();
+    state.selection = [];
+    if (state.mode === 'edit' && state.editSub === 'floorplan') {
+      f.walls.forEach(function (w) { state.selection.push({ kind: 'wall', id: w.id }); });
+      f.rooms.forEach(function (r) { state.selection.push({ kind: 'room', id: r.id }); });
+      f.openings.forEach(function (o) { state.selection.push({ kind: 'opening', id: o.id }); });
+      f.items.forEach(function (it) { state.selection.push({ kind: 'item', id: it.id }); });
+      f.stairs.forEach(function (s) { state.selection.push({ kind: 'stairs', id: s.id }); });
+    } else {
+      f.items.forEach(function (it) { state.selection.push({ kind: 'item', id: it.id }); });
+    }
+    updateViewSelection();
+    renderAll(); updateInspector();
+  }
+
+  // ------------------------------------------------------- arrangement (z-order)
+
+  /** Move the selected items in the items array (later = on top). */
+  function arrangeSelection(action) {
+    if (state.mode !== 'edit') return;
+    var f = floor();
+    var ids = {};
+    state.selection.forEach(function (sel) { if (sel.kind === 'item') ids[sel.id] = true; });
+    if (!Object.keys(ids).length) return;
+    snapshot();
+    var items = f.items;
+    if (action === 'front') {
+      f.items = items.filter(function (it) { return !ids[it.id]; })
+        .concat(items.filter(function (it) { return ids[it.id]; }));
+    } else if (action === 'back') {
+      f.items = items.filter(function (it) { return ids[it.id]; })
+        .concat(items.filter(function (it) { return !ids[it.id]; }));
+    } else if (action === 'forward') {
+      for (var i = items.length - 2; i >= 0; i--) {
+        if (ids[items[i].id] && !ids[items[i + 1].id]) {
+          var t = items[i]; items[i] = items[i + 1]; items[i + 1] = t;
+        }
+      }
+    } else if (action === 'backward') {
+      for (var j = 1; j < items.length; j++) {
+        if (ids[items[j].id] && !ids[items[j - 1].id]) {
+          var u = items[j]; items[j] = items[j - 1]; items[j - 1] = u;
+        }
+      }
+    }
+    saveLocal(); renderAll(); updateInspector();
+  }
+
+  // ------------------------------------------------------- rotate / flip
+
+  function roomCentroid(room) {
+    var sx = 0, sy = 0;
+    room.points.forEach(function (p) { sx += p[0]; sy += p[1]; });
+    return { x: sx / room.points.length, y: sy / room.points.length };
+  }
+
+  function rotateSelectionBy(deg) {
     if (!state.selection.length) return;
     snapshot();
     state.selection.forEach(function (sel) {
       var obj = findSelected(sel.kind, sel.id);
       if (!obj) return;
       if (sel.kind === 'item' || sel.kind === 'stairs') {
-        obj.angle = ((obj.angle || 0) + 90) % 360;
+        obj.angle = (((obj.angle || 0) + deg) % 360 + 360) % 360;
       } else if (sel.kind === 'opening') {
         obj.swing = obj.swing === 'cw' ? 'ccw' : 'cw';
+      } else if (sel.kind === 'wall') {
+        var cx = (obj.x1 + obj.x2) / 2, cy = (obj.y1 + obj.y2) / 2;
+        var p1 = G.rotatePoint(obj.x1, obj.y1, cx, cy, deg);
+        var p2 = G.rotatePoint(obj.x2, obj.y2, cx, cy, deg);
+        obj.x1 = p1.x; obj.y1 = p1.y; obj.x2 = p2.x; obj.y2 = p2.y;
+      } else if (sel.kind === 'room') {
+        var c = roomCentroid(obj);
+        obj.points = obj.points.map(function (p) {
+          var q = G.rotatePoint(p[0], p[1], c.x, c.y, deg);
+          return [q.x, q.y];
+        });
       }
     });
-    saveLocal();
-    renderAll();
+    saveLocal(); renderAll(); updateInspector();
+  }
+
+  function rotateSelection() { rotateSelectionBy(90); }
+
+  /** Mirror the selection. Horizontal = across a vertical axis. */
+  function flipSelection(horizontal) {
+    if (!state.selection.length) return;
+    snapshot();
+    state.selection.forEach(function (sel) {
+      var obj = findSelected(sel.kind, sel.id);
+      if (!obj) return;
+      if (sel.kind === 'item' || sel.kind === 'stairs') {
+        var a = obj.angle || 0;
+        obj.angle = horizontal ? ((-a) % 360 + 360) % 360 : ((180 - a) % 360 + 360) % 360;
+      } else if (sel.kind === 'opening') {
+        obj.swing = obj.swing === 'cw' ? 'ccw' : 'cw';
+      } else if (sel.kind === 'wall') {
+        var cx = (obj.x1 + obj.x2) / 2, cy = (obj.y1 + obj.y2) / 2;
+        if (horizontal) { obj.x1 = 2 * cx - obj.x1; obj.x2 = 2 * cx - obj.x2; }
+        else { obj.y1 = 2 * cy - obj.y1; obj.y2 = 2 * cy - obj.y2; }
+      } else if (sel.kind === 'room') {
+        var c = roomCentroid(obj);
+        obj.points = obj.points.map(function (p) {
+          return horizontal ? [2 * c.x - p[0], p[1]] : [p[0], 2 * c.y - p[1]];
+        });
+      }
+    });
+    saveLocal(); renderAll(); updateInspector();
   }
 
   /** Move the selection by (dx, dy) metres. snap=true snaps to the grid. */
@@ -337,7 +586,18 @@
       if (sel.kind === 'wall') {
         obj.x1 += dx; obj.y1 += dy; obj.x2 += dx; obj.y2 += dy;
       } else if (sel.kind === 'opening') {
-        obj.x += dx; obj.y += dy;
+        // Doors and windows slide ALONG their wall, never off it.
+        var info = G.findWallForOpening(obj, f.walls);
+        if (info) {
+          var w = info.wall;
+          var ux = (w.x2 - w.x1) / info.len, uy = (w.y2 - w.y1) / info.len;
+          var along = dx * ux + dy * uy;
+          if (info.t0 + along < 0) along = -info.t0;
+          if (info.t1 + along > info.len) along = info.len - info.t1;
+          obj.x += ux * along; obj.y += uy * along;
+        } else {
+          obj.x += dx; obj.y += dy;
+        }
       } else if (sel.kind === 'room') {
         obj.points.forEach(function (p) { p[0] += dx; p[1] += dy; });
       } else {

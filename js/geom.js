@@ -140,12 +140,35 @@
 
   function deepClone(obj) { return JSON.parse(JSON.stringify(obj)); }
 
+  /** The wall an opening lies on (collinear, overlapping), or null.
+   * Returns {wall, t0, t1, len} with t0/t1 the opening's extent along
+   * the wall in metres. */
+  function findWallForOpening(opening, walls) {
+    var e = openingEnds(opening);
+    for (var i = 0; i < walls.length; i++) {
+      var w = walls[i];
+      var len = wallLength(w);
+      if (len <= 0) continue;
+      var ux = (w.x2 - w.x1) / len, uy = (w.y2 - w.y1) / len;
+      var d1 = Math.abs((e.x1 - w.x1) * uy - (e.y1 - w.y1) * ux);
+      var d2 = Math.abs((e.x2 - w.x1) * uy - (e.y2 - w.y1) * ux);
+      if (d1 > 0.02 || d2 > 0.02) continue;
+      var a1 = (e.x1 - w.x1) * ux + (e.y1 - w.y1) * uy;
+      var a2 = (e.x2 - w.x1) * ux + (e.y2 - w.y1) * uy;
+      var t0 = Math.min(a1, a2), t1 = Math.max(a1, a2);
+      if (t1 < -0.02 || t0 > len + 0.02) continue;
+      return { wall: w, t0: t0, t1: t1, len: len };
+    }
+    return null;
+  }
+
   global.HomemakerGeom = {
     clamp: clamp, dist: dist, distToSegment: distToSegment,
     pointInPolygon: pointInPolygon, pointInRect: pointInRect,
     wallLength: wallLength, wallAngleDeg: wallAngleDeg,
     openingDir: openingDir, openingEnds: openingEnds,
     splitWallAtOpenings: splitWallAtOpenings,
+    findWallForOpening: findWallForOpening,
     snap: snap, snapAngle: snapAngle, rotatePoint: rotatePoint,
     formatLength: formatLength, formatAngle: formatAngle,
     uid: uid, deepClone: deepClone,
