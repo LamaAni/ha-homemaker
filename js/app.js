@@ -43,6 +43,7 @@
     units: 'metric',
     view3dOn: true,           // in View mode: 3D shown (false = flat plan)
     lowWalls: false,
+    dark: false,              // dark mode (theme)
   };
 
   var undoStack = [];
@@ -233,6 +234,27 @@
     try { localStorage.setItem(STYLE_KEY, current); } catch (e) {}
     updateStyleButton(current);
     renderAll();
+  }
+
+  var THEME_KEY = 'homemaker-theme-v1';
+
+  /** Apply the theme: dark (or light) chrome via the data-theme
+   * attribute on <html>, and the dark scene via the View. Persists
+   * the choice in localStorage. Works in both views and both modes. */
+  function applyTheme(dark) {
+    var d = !!dark;
+    state.dark = d;
+    document.documentElement.setAttribute('data-theme', d ? 'dark' : 'light');
+    var btn = $('btnTheme');
+    if (btn) btn.textContent = d ? '☀️ Light' : '🌙 Dark';
+    try { localStorage.setItem(THEME_KEY, d ? 'dark' : 'light'); } catch (e) {}
+    if (view && view.setTheme) view.setTheme(d);
+  }
+
+  function initTheme() {
+    var saved = null;
+    try { saved = localStorage.getItem(THEME_KEY); } catch (e) {}
+    applyTheme(saved === 'dark');
   }
 
   // ------------------------------------------------------- data loading
@@ -1682,6 +1704,7 @@
     bindViewInput();
     bindKeyboard();
     initStylePicker(); // sets the saved style before the first scene build
+    initTheme(); // restores the saved theme (light by default)
 
     $('modeView').onclick = function () { setMode('view'); };
     $('modeEdit').onclick = function () { setMode('edit'); };
@@ -1742,6 +1765,7 @@
     };
 
     $('btnPanel').onclick = function () { setPanel(!panelVisible); };
+    $('btnTheme').onclick = function () { applyTheme(!state.dark); };
     $('btnClosePanel').onclick = function () { setPanel(false); };
     $('edgeTab').onclick = function () { setPanel(true); };
     $('floatClose').onclick = function () {
@@ -1803,6 +1827,8 @@
     redo: redo,
     setStyle: function (id) { applyStyle(id); },
     getStyle: function () { return M3D ? M3D.getStyle() : 'sims'; },
+    setTheme: applyTheme,
+    getTheme: function () { return state.dark ? 'dark' : 'light'; },
     openMenu: function (x, y, hit) { openContextMenu(x, y, hit); },
     closeMenu: closeContextMenu,
     menuOpen: isContextMenuOpen,

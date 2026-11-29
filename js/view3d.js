@@ -22,6 +22,7 @@
     this.callbacks = callbacks || {};
     this.available = true; // false when WebGL cannot be created
     this.view = '3d'; // '3d' | 'flat'
+    this.dark = false; // dark mode for the scene (see setTheme)
     this.lowWalls = false;
     this.editMode = false;
     this.floor = null;
@@ -257,9 +258,33 @@
   /** Which lights are on depends on the view (flat = ambient only). */
   View.prototype._applyLights = function () {
     var flat = this.view === 'flat';
-    if (this.hemi) this.hemi.visible = !flat;
+    var dark = !!this.dark;
+    if (this.hemi) {
+      this.hemi.visible = !flat;
+      // Dark mode: a little more fill light so the model still reads
+      // against the dark background.
+      this.hemi.intensity = dark ? 1.0 : 0.85;
+    }
     if (this.sun) this.sun.visible = !flat;
-    if (this.ambient) this.ambient.visible = flat;
+    if (this.ambient) {
+      this.ambient.visible = flat;
+      // Dark mode flat view: a touch more ambient so the light walls
+      // read clearly as lines on the dark background.
+      this.ambient.intensity = dark ? 1.3 : 1.15;
+    }
+  };
+
+  /** Dark mode for the scene: dark background, dark-aware light levels
+   * and scene colours (Scene.setTheme), then rebuild so the new
+   * colours take effect. Safe to call before any floor is loaded
+   * (refresh() is a no-op without a floor). */
+  View.prototype.setTheme = function (dark) {
+    this.dark = !!dark;
+    if (Scene && Scene.setTheme) Scene.setTheme(this.dark);
+    this.scene.background = new global.THREE.Color(
+      this.dark ? 0x0f172a : 0xeef1f4);
+    this._applyLights();
+    this.refresh();
   };
 
   /** Show/hide per-view objects: flat-only markers in the flat view,

@@ -21,6 +21,34 @@
   var OVERLAY_ACCENT = 0x0f766e;
   var DOOR_COLOR = 0xd97706;
   var GHOST_COLOR = 0x374151;
+  var LAMP_MARKER_COLOR = 0x6b7280;
+  var GRID_CENTER_COLOR = 0x9ca3af;
+  var GRID_COLOR = 0xd9d9d4;
+  var LABEL_BG = 'rgba(255,255,255,0.88)';
+  var LABEL_TEXT = '#4b5563';
+  var darkTheme = false;
+
+  /** Dark mode: re-pick the scene colours so the model reads on a dark
+   * background. Walls stay near-white (light lines in the flat view),
+   * room floors and the slab go dark so the flat plan reads as a line
+   * drawing, and labels flip to dark pills with light text. The scene
+   * is rebuilt after this (View.setTheme), so the new colours take
+   * effect on the next buildFloor / buildGrid / makeLabel. */
+  function setTheme(dark) {
+    darkTheme = !!dark;
+    WALL_COLOR = darkTheme ? 0xf1f5f9 : 0xf5f4ef;
+    FLOOR_COLOR = darkTheme ? 0x1e293b : 0xc9a06b;
+    SLAB_COLOR = darkTheme ? 0x1e293b : 0x8a7a63;
+    GLASS_COLOR = darkTheme ? 0x38bdf8 : 0x9fc8e8;
+    STAIR_COLOR = darkTheme ? 0x64748b : 0xb9a684;
+    DOOR_COLOR = darkTheme ? 0xfb923c : 0xd97706;
+    GHOST_COLOR = darkTheme ? 0x94a3b8 : 0x374151;
+    LAMP_MARKER_COLOR = darkTheme ? 0x94a3b8 : 0x6b7280;
+    GRID_CENTER_COLOR = darkTheme ? 0x475569 : 0x9ca3af;
+    GRID_COLOR = darkTheme ? 0x1e293b : 0xd9d9d4;
+    LABEL_BG = darkTheme ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.88)';
+    LABEL_TEXT = darkTheme ? '#e2e8f0' : '#4b5563';
+  }
 
   function box(group, color, cx, cy, cz, sx, sy, sz, opts) {
     var m = new global.THREE.Mesh(
@@ -66,10 +94,10 @@
     ctx.font = font;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.fillStyle = LABEL_BG;
     roundRect(ctx, 2, 6, canvas.width - 4, 52, 14);
     ctx.fill();
-    ctx.fillStyle = '#4b5563';
+    ctx.fillStyle = LABEL_TEXT;
     ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 2);
     var tex = new global.THREE.CanvasTexture(canvas);
     var spr = new global.THREE.Sprite(new global.THREE.SpriteMaterial({
@@ -195,7 +223,7 @@
       model.userData.flatHidden = true;
       var marker = new global.THREE.Mesh(
         new global.THREE.CircleGeometry(0.14, 20),
-        new global.THREE.MeshBasicMaterial({ color: 0x6b7280, side: global.THREE.DoubleSide }));
+        new global.THREE.MeshBasicMaterial({ color: LAMP_MARKER_COLOR, side: global.THREE.DoubleSide }));
       marker.rotation.x = -Math.PI / 2;
       marker.position.set(0, 0.03, 0);
       marker.userData = { kind: 'item', id: item.id, flatOnly: true };
@@ -411,7 +439,7 @@
     var span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
     var size = Math.ceil((span + 4) / step) * step;
     var divs = Math.max(1, Math.round(size / step));
-    var grid = new global.THREE.GridHelper(size, divs, 0x9ca3af, 0xd9d9d4);
+    var grid = new global.THREE.GridHelper(size, divs, GRID_CENTER_COLOR, GRID_COLOR);
     var cx = G.snap((bounds.minX + bounds.maxX) / 2, step);
     var cz = G.snap((bounds.minY + bounds.maxY) / 2, step);
     grid.position.set(cx, 0.02, cz);
@@ -555,5 +583,7 @@
     makeLabel: makeLabel,
     floorBounds: floorBounds,
     effectiveHeight: effectiveHeight,
+    setTheme: setTheme,
+    isDarkTheme: function () { return darkTheme; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

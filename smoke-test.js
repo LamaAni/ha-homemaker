@@ -333,6 +333,32 @@ function waitFor(fn, timeout = 5000) {
   check('Pan tool mode is set on the View', view.panMode === true);
   view.setPanMode(false);
 
+  // ---- Dark mode (item 10): toggle flips the theme, the scene
+  // background and the scene colours follow, and it persists.
+  const themeBtn = doc.getElementById('btnTheme');
+  function roomFloorColor(v) {
+    let hex = null;
+    if (v.modelGroup) v.modelGroup.traverse(function (o) {
+      if (hex === null && o.userData && o.userData.kind === 'room' && o.material && o.material.color) hex = o.material.color.getHex();
+    });
+    return hex;
+  }
+  check('theme toggle button is in the top bar', !!themeBtn);
+  check('default theme is light', doc.documentElement.getAttribute('data-theme') === 'light');
+  check('scene background is light by default', view.scene.background.getHex() === 0xeef1f4);
+  themeBtn.click();
+  check('toggle switches to dark', App.getTheme() === 'dark' && doc.documentElement.getAttribute('data-theme') === 'dark');
+  check('scene background goes dark', view.scene.background.getHex() === 0x0f172a);
+  check('dark choice persisted', window.localStorage.getItem('homemaker-theme-v1') === 'dark');
+  check('room floor goes dark in dark mode', roomFloorColor(view) === 0x1e293b);
+  view.setView('flat');
+  check('dark mode holds in the flat view (ambient only)', view.ambient.visible === true && view.ambient.intensity === 1.3);
+  view.setView('3d');
+  themeBtn.click();
+  check('toggle switches back to light', App.getTheme() === 'light' && doc.documentElement.getAttribute('data-theme') === 'light');
+  check('scene background returns to light', view.scene.background.getHex() === 0xeef1f4);
+  check('room floor returns to wood in light mode', roomFloorColor(view) === 0xc9a06b);
+
   console.log(results.join('\n'));
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
   const failed = results.filter(r => r.startsWith('FAIL')).length;

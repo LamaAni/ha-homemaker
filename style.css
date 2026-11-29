@@ -18,11 +18,41 @@
   --item-border: #818cf8;
   --device: #fef3c7;
   --device-border: #d97706;
+  --text-inverse: #ffffff;
+  --danger-border: #fecaca;
+  --danger-bg: #ffffff;
+  --danger-hover: #fef2f2;
   --topbar-h: 48px;
   --viewbar-h: 40px;
   --statusbar-h: 30px;
   --rail-w: 60px;
   --inspector-w: 280px;
+}
+
+/* Dark theme: set data-theme="dark" on <html>. Every surface in the
+   app reads these variables, so the whole chrome flips with one switch. */
+html[data-theme="dark"] {
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-muted: #334155;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --border: #334155;
+  --accent: #2dd4bf;
+  --accent-soft: #134e4a;
+  --accent-text: #ffffff;
+  --danger: #f87171;
+  --wall: #e2e8f0;
+  --door: #fb923c;
+  --window: #38bdf8;
+  --item: #312e81;
+  --item-border: #818cf8;
+  --device: #451a03;
+  --device-border: #f59e0b;
+  --text-inverse: #0f172a;
+  --danger-border: #7f1d1d;
+  --danger-bg: #1e293b;
+  --danger-hover: #450a0a;
 }
 
 * { box-sizing: border-box; }
@@ -63,7 +93,7 @@ button:disabled { cursor: default; opacity: 0.45; }
   border: 1px solid var(--border); background: var(--surface);
   padding: 5px 12px; border-radius: 999px; font-weight: 600;
 }
-.sub-mode.active { background: var(--text); color: #fff; border-color: var(--text); }
+.sub-mode.active { background: var(--text); color: var(--text-inverse); border-color: var(--text); }
 .top-btn {
   border: 1px solid var(--border); background: var(--surface);
   padding: 6px 10px; border-radius: 8px;
@@ -98,7 +128,7 @@ button:disabled { cursor: default; opacity: 0.45; }
   padding: 4px 9px; border-radius: 6px; white-space: nowrap;
 }
 .view-btn:hover { background: var(--surface-muted); }
-.view-btn.active { background: var(--text); color: #fff; }
+.view-btn.active { background: var(--text); color: var(--text-inverse); }
 .view-btn:disabled { opacity: 0.45; }
 .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; flex: none; }
 .lock-badge {
@@ -170,7 +200,7 @@ button:disabled { cursor: default; opacity: 0.45; }
 #view3d canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .hint-pill {
   position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
-  background: var(--text); color: #fff; font-size: 12px;
+  background: var(--text); color: var(--text-inverse); font-size: 12px;
   padding: 6px 12px; border-radius: 999px; white-space: nowrap;
   pointer-events: none; z-index: 10;
 }
@@ -183,7 +213,7 @@ button:disabled { cursor: default; opacity: 0.45; }
 }
 .toast {
   position: absolute; left: 50%; top: 14px; transform: translateX(-50%);
-  background: var(--text); color: #fff; font-size: 13px;
+  background: var(--text); color: var(--text-inverse); font-size: 13px;
   padding: 8px 14px; border-radius: 8px; z-index: 30;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); max-width: 80%;
 }
@@ -209,7 +239,7 @@ button:disabled { cursor: default; opacity: 0.45; }
 .field label { flex: 1; font-size: 13px; color: var(--muted); }
 .field input, .field select {
   flex: 1; min-width: 0; padding: 5px 7px; font: inherit;
-  border: 1px solid var(--border); border-radius: 6px; background: #fff;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
 }
 .field input[type="checkbox"] { flex: none; width: 16px; height: 16px; }
 .field-row { display: flex; gap: 6px; margin: 10px 0; }
@@ -219,12 +249,12 @@ button:disabled { cursor: default; opacity: 0.45; }
 }
 .btn:hover { background: var(--surface-muted); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-.btn.danger { color: var(--danger); border-color: #fecaca; }
+.btn.danger { color: var(--danger); border-color: var(--danger-border); }
 .danger-btn {
-  width: 100%; border: 1px solid #fecaca; background: #fff; color: var(--danger);
+  width: 100%; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger);
   padding: 7px 10px; border-radius: 8px; font-weight: 600;
 }
-.danger-btn:hover { background: #fef2f2; }
+.danger-btn:hover { background: var(--danger-hover); }
 .danger-btn:disabled { opacity: 0.45; }
 .stats { font-size: 13px; color: var(--muted); line-height: 1.6; margin-bottom: 10px; }
 .legend { font-size: 12px; color: var(--muted); line-height: 1.9; }
