@@ -146,7 +146,25 @@
     return g;
   }
 
-  function buildItem(item) {
+  // Light types: in the flat view these must NOT render as bright
+  // yellow lamps — they become small neutral markers instead (the 3D
+  // lamp model is hidden there). See buildItem.
+  var LIGHT_TYPES = { floor_lamp: true, table_lamp: true, pendant: true, light: true };
+
+  // Default heights (metres) for HA device kinds, which are not in the
+  // furniture catalog. Catalog types carry their own `height`.
+  var DEVICE_HEIGHTS = { media_player: 0.2, sensor: 0.44, light: 0.41, switch: 0.6 };
+
+  /** The height (metres) an item should stand: its own field, else its catalog default. */
+  function effectiveHeight(item) {
+    if (typeof item.height === 'number' && item.height > 0) return item.height;
+    var type = Catalog.getType(item.type);
+    if (type && typeof type.height === 'number') return type.height;
+    if (DEVICE_HEIGHTS[item.type]) return DEVICE_HEIGHTS[item.type];
+    return 0.6;
+  }
+
+  function buildItem(item, index) {
     var type = Catalog.getType(item.type);
     var color = type ? type.color : '#9aa5b1';
     var model;
@@ -155,6 +173,14 @@
     } else {
       model = M3D.buildItemModel(item.type, item.w, item.h, color);
     }
+    // Height: scale the model vertically so its total height equals the
+    // item's effective height. The builders' natural heights are the
+    // catalog defaults, so at the default the scale is 1.0 and nothing
+    // looks different — a taller wardrobe is actually taller in 3D.
+    var targetH = effectiveHeight(item);
+    var bb = new global.THREE.Box3().setFromObject(model);
+    var naturalH = bb.max.y - bb.min.y;
+    if (naturalH > 0.01) model.scale.y = targetH / naturalH;
     // Models are built from their top-left corner, spanning (0,0)-(w,h).
     // Centre each one on its item (holder at the item centre, model
     // offset by -w/2,-h/2) so position AND rotation match the plan,
@@ -162,7 +188,24 @@
     var holder = new global.THREE.Group();
     model.position.set(-item.w / 2, 0, -item.h / 2);
     holder.add(model);
-    holder.position.set(item.x + item.w / 2, 0, item.y + item.h / 2);
+    if (LIGHT_TYPES[item.type]) {
+      // Flat view: the 3D lamp is hidden there and this small neutral
+      // marker shows instead, so the plan reads as a clean drawing
+      // (no bright yellow lamp). In 3D the lamp model shows as usual.
+      model.userData.flatHidden = true;
+      var marker = new global.THREE.Mesh(
+        new global.THREE.CircleGeometry(0.14, 20),
+        new global.THREE.MeshBasicMaterial({ color: 0x6b7280, side: global.THREE.DoubleSide }));
+      marker.rotation.x = -Math.PI / 2;
+      marker.position.set(0, 0.03, 0);
+      marker.userData = { kind: 'item', id: item.id, flatOnly: true };
+      holder.add(marker);
+    }
+    holder.position.set(item.x + item.w / 2, (index || 0) * 0.001, item.y + item.h / 2);
+    // Z-order: the items array order is the stacking order (later =
+    // on top in the flat view). Each item sits 1 mm higher than the
+    // one before it — invisible in 3D, but it settles the depth test
+    // where footprints overlap in the flat view.
     holder.rotation.y = -((item.angle || 0) * Math.PI) / 180;
     holder.userData = { kind: 'item', id: item.id };
     if (item.entity_id) {
@@ -194,9 +237,9 @@
     var mat = new global.THREE.MeshBasicMaterial({
       transparent: true, opacity: 0, depthWrite: false,
     });
-    function zone(cx, cz, len, width, angle, kind, id) {
+    function zone(cx, cz, len, width, angle, kind, id, y) {
       var m = new global.THREE.Mesh(new global.THREE.BoxGeometry(len, 0.06, width), mat);
-      m.position.set(cx, 0.03, cz);
+      m.position.set(cx, y == null ? 0.03 : y, cz);
       m.rotation.y = -angle;
       m.userData = { kind: kind, id: id };
       g.add(m);
@@ -212,8 +255,11 @@
     floor.openings.forEach(function (o) {
       var e = G.openingEnds(o);
       var ang = Math.atan2(e.y2 - e.y1, e.x2 - e.x1);
+      // The opening zone sits HIGHER than the wall zone (top 0.10 vs
+      // 0.06), so from directly above the ray hits the opening first
+      // and doors/windows are selectable instead of the wall behind.
       proxies.push(zone((e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2,
-        o.length, 0.3, ang, 'opening', o.id));
+        o.length, 0.3, ang, 'opening', o.id, 0.07));
     });
     return { group: g, proxies: proxies };
   }
@@ -296,8 +342,8 @@
     });
 
     // Items (furniture + devices).
-    floor.items.forEach(function (item) {
-      var holder = buildItem(item);
+    floor.items.forEach(function (item, idx) {
+      var holder = buildItem(item, idx);
       group.add(holder);
       pickables.push(holder);
     });
@@ -508,5 +554,6 @@
     buildRoomDraft: buildRoomDraft,
     makeLabel: makeLabel,
     floorBounds: floorBounds,
+    effectiveHeight: effectiveHeight,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

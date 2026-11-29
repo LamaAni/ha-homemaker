@@ -167,15 +167,41 @@
   // ------------------------------------------------------------ scene
 
   View.prototype._lights = function () {
-    var hemi = new global.THREE.HemisphereLight(0xffffff, 0x8a7a63, 0.85);
-    this.scene.add(hemi);
-    var sun = new global.THREE.DirectionalLight(0xfff2dd, 1.1);
-    sun.position.set(12, 18, 6);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -16; sun.shadow.camera.right = 16;
-    sun.shadow.camera.top = 16; sun.shadow.camera.bottom = -16;
-    this.scene.add(sun);
+    this.hemi = new global.THREE.HemisphereLight(0xffffff, 0x8a7a63, 0.85);
+    this.scene.add(this.hemi);
+    this.sun = new global.THREE.DirectionalLight(0xfff2dd, 1.1);
+    this.sun.position.set(12, 18, 6);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.camera.left = -16; this.sun.shadow.camera.right = 16;
+    this.sun.shadow.camera.top = 16; this.sun.shadow.camera.bottom = -16;
+    this.scene.add(this.sun);
+    // Flat view: ambient light only — flat, even illumination, no sun,
+    // no shadows, so the plan reads as a clean drawing.
+    this.ambient = new global.THREE.AmbientLight(0xffffff, 1.15);
+    this.ambient.visible = false;
+    this.scene.add(this.ambient);
+    this._applyLights();
+  };
+
+  /** Which lights are on depends on the view (flat = ambient only). */
+  View.prototype._applyLights = function () {
+    var flat = this.view === 'flat';
+    if (this.hemi) this.hemi.visible = !flat;
+    if (this.sun) this.sun.visible = !flat;
+    if (this.ambient) this.ambient.visible = flat;
+  };
+
+  /** Show/hide per-view objects: flat-only markers in the flat view,
+   * 3D-only models (e.g. lamps) everywhere else. */
+  View.prototype._applyViewVisibility = function () {
+    var flat = this.view === 'flat';
+    if (!this.modelGroup) return;
+    this.modelGroup.traverse(function (o) {
+      if (!o.userData) return;
+      if (o.userData.flatOnly) o.visible = flat;
+      else if (o.userData.flatHidden) o.visible = !flat;
+    });
   };
 
   function disposeGroup(group) {
@@ -207,6 +233,8 @@
     // against them) is correct immediately, not only after the next
     // render frame refreshes them.
     this.scene.updateMatrixWorld(true);
+    this._applyLights();
+    this._applyViewVisibility();
     // Frame the 3D camera on the plan (angle kept, target reset).
     var cx = (this.bounds.minX + this.bounds.maxX) / 2;
     var cz = (this.bounds.minY + this.bounds.maxY) / 2;
@@ -358,6 +386,8 @@
     this.view = (v === 'flat') ? 'flat' : '3d';
     this.activeCamera = this.view === 'flat' ? this.ortho : this.persp;
     this._updateOrtho();
+    this._applyLights();
+    this._applyViewVisibility();
     this.refreshOverlays();
   };
 
