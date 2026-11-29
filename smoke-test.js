@@ -359,6 +359,50 @@ function waitFor(fn, timeout = 5000) {
   check('scene background returns to light', view.scene.background.getHex() === 0xeef1f4);
   check('room floor returns to wood in light mode', roomFloorColor(view) === 0xc9a06b);
 
+  // ---- Style picker + Sims model (item 11): the dropdown must not be
+  // clipped by the view bar, and every style must render furniture.
+  const styleList = doc.getElementById('styleList');
+  const styleBtnEl = doc.getElementById('styleBtn');
+  check('style dropdown is position:fixed (escapes view-bar overflow)',
+    window.getComputedStyle(styleList).position === 'fixed');
+  styleBtnEl.click();
+  check('style dropdown opens and is positioned',
+    !styleList.classList.contains('hidden') && styleList.style.top !== '' && styleList.style.left !== '');
+  styleBtnEl.click();
+  check('style dropdown closes', styleList.classList.contains('hidden'));
+  function countItemMeshes(v) {
+    let holders = 0, meshes = 0, zeroSize = 0;
+    if (!v.modelGroup) return { holders: 0, meshes: 0, zeroSize: 0 };
+    v.modelGroup.traverse(function (o) {
+      if (o.userData && o.userData.kind === 'item' && o.isGroup) holders++;
+      if (!o.isMesh) return;
+      let p = o.parent, inItem = false;
+      while (p) { if (p.userData && p.userData.kind === 'item') { inItem = true; break; } p = p.parent; }
+      if (!inItem) return;
+      if (o.userData && o.userData.flatOnly) return; // lamp marker, not a model
+      meshes++;
+      const bb = new window.THREE.Box3().setFromObject(o);
+      if ((bb.max.x - bb.min.x) < 1e-6 && (bb.max.y - bb.min.y) < 1e-6 && (bb.max.z - bb.min.z) < 1e-6) zeroSize++;
+    });
+    return { holders: holders, meshes: meshes, zeroSize: zeroSize };
+  }
+  let styleRenderFail = [];
+  const itemCount = App.floor().items.length; // earlier clipboard tests add an item
+  window.HomemakerModel3D.styleList().forEach(function (st) {
+    const b = [...doc.querySelectorAll('#styleList .style-option')].find((x) => x.dataset.style === st.id);
+    b.click(); // real option click, as Zav would
+    const c = countItemMeshes(view);
+    if (App.getStyle() !== st.id || c.holders !== itemCount || c.meshes < itemCount * 3 || c.zeroSize !== 0) {
+      styleRenderFail.push(st.id + ' (style=' + App.getStyle() + ' holders=' + c.holders + ' meshes=' + c.meshes + ' zero=' + c.zeroSize + ')');
+    }
+  });
+  check('all 14 styles switch and render furniture (' + itemCount + ' holders, 3+ meshes/item, 0 zero-size)', styleRenderFail.length === 0);
+  if (styleRenderFail.length) results.push('  failing styles: ' + styleRenderFail.join('; '));
+  const simsB = [...doc.querySelectorAll('#styleList .style-option')].find((x) => x.dataset.style === 'sims');
+  simsB.click();
+  const simsC = countItemMeshes(view);
+  check('Sims renders its furniture model', App.getStyle() === 'sims' && simsC.holders === itemCount && simsC.meshes >= itemCount * 3 && simsC.zeroSize === 0);
+
   console.log(results.join('\n'));
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
   const failed = results.filter(r => r.startsWith('FAIL')).length;

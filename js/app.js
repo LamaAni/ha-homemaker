@@ -188,10 +188,29 @@
       e.stopPropagation();
       var hidden = list.classList.toggle('hidden');
       btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+      if (!hidden) positionStyleList();
     });
+    // The list is position: fixed, so a resize (or a scroll of the
+    // view bar) would leave it in the wrong place — close it instead.
+    window.addEventListener('resize', closeStyleList);
+    $('viewbar').addEventListener('scroll', closeStyleList, { passive: true });
     document.addEventListener('pointerdown', function (e) {
       if (!list.classList.contains('hidden') && !$('stylePicker').contains(e.target)) closeStyleList();
     });
+  }
+
+  /** Place the (fixed-position) style dropdown under the picker
+   * button, right-aligned to it; flip it above the button if it
+   * would run off the bottom of the viewport. */
+  function positionStyleList() {
+    var btn = $('styleBtn'), list = $('styleList');
+    if (!btn || !list) return;
+    var r = btn.getBoundingClientRect();
+    var h = list.offsetHeight || 320;
+    var top = r.bottom + 6;
+    if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - 6 - h);
+    list.style.top = top + 'px';
+    list.style.left = Math.max(8, r.right - 220) + 'px';
   }
 
   function updateStyleButton(id) {
