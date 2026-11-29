@@ -199,7 +199,13 @@
     if (item.shape === 'polygon' && item.points) {
       model = buildPolygonItem(item, color);
     } else {
-      model = M3D.buildItemModel(item.type, item.w, item.h, color);
+      // The art lookup is name -> style -> art: the base file stores
+      // only the named model (item.type) + position/size/height, and
+      // the style registry decides which 3D art to show for that
+      // name. The style is passed explicitly (never taken from
+      // module-level state), so a style switch rebuilds the scene
+      // with the new style's art and the plan itself never changes.
+      model = M3D.buildItemModel(item.type, item.w, item.h, color, M3D.getStyle());
     }
     // Height: scale the model vertically so its total height equals the
     // item's effective height. The builders' natural heights are the

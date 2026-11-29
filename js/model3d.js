@@ -41,10 +41,30 @@
   }
 
   // ------------------------------------------------------------ styles
-  // A style is a palette transform + material treatment + optional
-  // geometry tweaks. The builders below stay shared: they build the
-  // same shape for every style, and applyStyle() restyles the built
-  // group (palette, roughness, outlines, studs, lumps, pixels).
+  // ARCHITECTURE — named models, style decides the art.
+  //
+  // The base file (the plan / data layer) stores only the NAME of a
+  // model — the item's `type` (e.g. 'sofa', 'chair', 'lamp') — plus
+  // its position, size and height. It never stores style or art.
+  // The STYLE decides which 3D art to display for that name.
+  //
+  // The registry is keyed by the named model and by the style:
+  //   - BUILDERS (below) is keyed by the model name. A builder makes
+  //     the model's base geometry once, shared by every style.
+  //   - STYLES is keyed by style id. Each style provides its own
+  //     art for every name: a palette transform, a material
+  //     treatment, and geometry tweaks (outlines, studs, lumps,
+  //     voxel cubes, pixel texture) applied by applyStyle().
+  //   - buildItemModel(type, w, h, color, styleId) is the canonical
+  //     lookup: name -> style -> art. It builds the named model's
+  //     geometry and restyles it with the given style's art.
+  //
+  // So a style switch never touches the plan — it only re-runs this
+  // lookup with a different style, and the scene rebuilds with the
+  // new art. Adding a style = one entry in STYLES. Adding a named
+  // model = one entry in the catalog + one builder in BUILDERS,
+  // and every style then provides its version of it.
+  //
   // The voxel style is the exception — it needs blocky shapes at
   // build time, so cyl() and the plant builder check activeStyle.
 
@@ -538,6 +558,16 @@
    * types so the plan never fails to render. Every style covers
    * every type: the shared builders define the shape, applyStyle
    * restyles it in that style's manner.
+   */
+  /**
+   * The 3D art for a named model in a style: name -> style -> art.
+   * `type` is the model's name from the catalog (e.g. 'sofa'); the
+   * style is the art to show for that name. Callers pass the style
+   * explicitly; when omitted it falls back to the current style
+   * (setStyle). The base geometry comes from BUILDERS[type]; the
+   * style's own art (palette, material, outlines, studs, lumps,
+   * voxel, pixels) is applied by applyStyle(). A style switch only
+   * re-runs this lookup — the plan is never modified.
    */
   function buildItemModel(type, w, h, color, styleId) {
     THREE = global.THREE;

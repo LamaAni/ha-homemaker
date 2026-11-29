@@ -388,16 +388,39 @@ function waitFor(fn, timeout = 5000) {
   }
   let styleRenderFail = [];
   const itemCount = App.floor().items.length; // earlier clipboard tests add an item
+  // Architecture: the plan (data layer) must never change on a style
+  // switch — only the presentation does. Capture it before switching.
+  const planBeforeStyles = JSON.stringify(App.data());
+  function firstItemColor(v, itemId) {
+    let hex = null;
+    if (!v.modelGroup) return null;
+    v.modelGroup.traverse(function (o) {
+      if (hex !== null) return;
+      if (!o.isMesh || !o.material || !o.material.color) return;
+      let p = o.parent, inItem = false;
+      while (p) { if (p.userData && p.userData.kind === 'item' && p.userData.id === itemId) { inItem = true; break; } p = p.parent; }
+      if (inItem && !(o.userData && o.userData.flatOnly)) hex = '#' + o.material.color.getHexString();
+    });
+    return hex;
+  }
+  const sofaId = App.floor().items[0].id;
+  let simsColor = null, lowpolyColor = null;
   window.HomemakerModel3D.styleList().forEach(function (st) {
     const b = [...doc.querySelectorAll('#styleList .style-option')].find((x) => x.dataset.style === st.id);
     b.click(); // real option click, as Zav would
     const c = countItemMeshes(view);
+    if (st.id === 'sims') simsColor = firstItemColor(view, sofaId);
+    if (st.id === 'lowpoly') lowpolyColor = firstItemColor(view, sofaId);
     if (App.getStyle() !== st.id || c.holders !== itemCount || c.meshes < itemCount * 3 || c.zeroSize !== 0) {
       styleRenderFail.push(st.id + ' (style=' + App.getStyle() + ' holders=' + c.holders + ' meshes=' + c.meshes + ' zero=' + c.zeroSize + ')');
     }
   });
   check('all 14 styles switch and render furniture (' + itemCount + ' holders, 3+ meshes/item, 0 zero-size)', styleRenderFail.length === 0);
   if (styleRenderFail.length) results.push('  failing styles: ' + styleRenderFail.join('; '));
+  check('style switches never change the plan (data layer untouched)',
+    JSON.stringify(App.data()) === planBeforeStyles);
+  check('the style decides the art (same sofa, different colour per style)',
+    simsColor !== null && lowpolyColor !== null && simsColor !== lowpolyColor);
   const simsB = [...doc.querySelectorAll('#styleList .style-option')].find((x) => x.dataset.style === 'sims');
   simsB.click();
   const simsC = countItemMeshes(view);
