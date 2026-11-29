@@ -2,9 +2,15 @@
 //
 // Single-page app, no build step: index.html + style.css + js/*.js.
 // State is the base file (floors -> rooms -> openings -> items, metres,
-// stable string ids). Edit mode has two sub-modes (Floorplan structure,
-// Appliances furnishing); View mode is the default and is interactive
-// with Home Assistant when a hass object is connected (see js/ha.js).
+// stable string ids). All views render from ONE Three.js scene
+// (js/scene.js): the 3D dollhouse and the flat top-down plan are two
+// cameras on the same model, so they can never disagree. Editing
+// happens on the flat view — raycast picking and dragging on the floor
+// plane, with the overlays (grid, selection, door swings, drafts,
+// ghost floor) drawn as scene objects.
+// Edit mode has two sub-modes (Floorplan structure, Appliances
+// furnishing); View mode is the default and is interactive with Home
+// Assistant when a hass object is connected (see js/ha.js).
 (function (global) {
   'use strict';
 
@@ -26,12 +32,12 @@
     tool: 'select',           // select | pan | wall | room | door | window | stairs | erase
     selection: [],            // [{kind, id}] — kind: wall|opening|room|item|stairs
     placing: null,            // catalog type id being placed, or null
-    wallChain: null,          // {points: [{x,y}]} while the wall pencil runs
-    roomDraft: null,          // {points: [{x,y}]} while a room polygon is drawn
-    view: { scale: 50, ox: 60, oy: 60 },
+    placingCategory: null,
+    wallChain: null,          // {points: [{x,y}], preview} while the wall pencil runs
+    roomDraft: null,          // {points: [{x,y}], preview} while a room polygon is drawn
     grid: SNAP_DEFAULT,
     units: 'metric',
-    view3dOn: true,           // in View mode: 3D shown (false = 2D plan)
+    view3dOn: true,           // in View mode: 3D shown (false = flat plan)
     lowWalls: false,
   };
 
@@ -166,410 +172,57 @@
     reader.readAsText(file);
   }
 
-  // -------------------------------------------------- view (pan / zoom)
+  // ------------------------------------------------------- the one view
 
-  var canvas, ctx, view3d = null, view3dEl;
-  var canvasW = 800, canvasH = 600;
+  var view = null; // HomemakerView3D — the single renderer + scene
+  var viewEl = null;
 
-  function toScreen(px, py) { return { x: px * state.view.scale + state.view.ox, y: py * state.view.scale + state.view.oy }; }
-  function toPlan(sx, sy) { return { x: (sx - state.view.ox) / state.view.scale, y: (sy - state.view.oy) / state.view.scale }; }
+  /** The ghost floor: the floor below, shown faintly in Floorplan edit mode. */
+  function currentGhost() {
+    return (state.mode === 'edit' && state.editSub === 'floorplan' && state.floorIndex > 0)
+      ? state.data.floors[state.floorIndex - 1] : null;
+  }
 
+  /** Frame the flat camera on the current floor. */
   function fitView() {
-    var f = floor();
-    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    function grow(x, y) {
-      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
-    }
-    f.walls.forEach(function (w) { grow(w.x1, w.y1); grow(w.x2, w.y2); });
-    f.rooms.forEach(function (r) { r.points.forEach(function (p) { grow(p[0], p[1]); }); });
-    f.items.forEach(function (it) { grow(it.x, it.y); grow(it.x + it.w, it.y + it.h); });
-    if (!isFinite(minX)) { minX = 0; minY = 0; maxX = 10; maxY = 6; }
-    var pad = 1.2;
-    var scale = Math.min(
-      (canvasW - 80) / (maxX - minX + pad * 2),
-      (canvasH - 80) / (maxY - minY + pad * 2));
-    scale = Math.max(8, Math.min(scale, 140));
-    state.view.scale = scale;
-    state.view.ox = (canvasW - (maxX - minX) * scale) / 2 - minX * scale;
-    state.view.oy = (canvasH - (maxY - minY) * scale) / 2 - minY * scale;
+    if (view) view.fitFlat();
   }
 
-  function resizeCanvas() {
-    var stage = $('stage');
-    var rect = stage.getBoundingClientRect();
-    var dpr = global.devicePixelRatio || 1;
-    canvasW = Math.max(50, rect.width);
-    canvasH = Math.max(50, rect.height);
-    canvas.width = Math.round(canvasW * dpr);
-    canvas.height = Math.round(canvasH * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (view3d) view3d.resize();
-    drawPlan();
+  /** Rebuild the scene from the base file (model + overlays). */
+  function refreshView() {
+    if (view) view.refresh();
   }
 
-  // ------------------------------------------------------- 2D rendering
+  /** Apply the current mode to the view: which camera, edit overlays, ghost. */
+  function applyViewMode() {
+    if (!view) return;
+    var want3d = state.mode === 'view' && state.view3dOn && view.available;
+    view.setView(want3d ? '3d' : 'flat');
+    view.setEditMode(state.mode === 'edit');
+    view.setGhostFloor(currentGhost());
+    $('btnView3d').classList.toggle('active', want3d);
+    $('btnView2d').classList.toggle('active', !want3d);
+  }
 
-  var WALL_COLOR = '#374151';
-  var DOOR_COLOR = '#d97706';
-  var WINDOW_COLOR = '#0284c7';
-  var SELECT_COLOR = '#0f766e';
+  // ------------------------------------------------- picking & selection
 
   function isSelected(kind, id) {
     return state.selection.some(function (s) { return s.kind === kind && s.id === id; });
   }
 
-  function drawPlan() {
-    var f = floor();
-    ctx.clearRect(0, 0, canvasW, canvasH);
-    ctx.fillStyle = '#f4f4f1';
-    ctx.fillRect(0, 0, canvasW, canvasH);
-
-    drawGrid();
-    if (state.data.floors.length > 1 && state.floorIndex > 0 && state.mode === 'edit' && state.editSub === 'floorplan') {
-      drawGhostFloor(state.data.floors[state.floorIndex - 1]);
-    }
-    f.rooms.forEach(function (r) { drawRoom(r); });
-    f.walls.forEach(function (w) { drawWall(w, f.openings); });
-    f.openings.forEach(function (o) { drawOpening(o); });
-    (f.stairs || []).forEach(function (s) { drawStairs(s); });
-    f.items.forEach(function (it) { drawItem(it); });
-    if (state.wallChain) drawWallChain();
-    if (state.roomDraft) drawRoomDraft();
-    if (marquee) drawMarquee();
-    drawSelectionHandles();
-  }
-
-  function drawGrid() {
-    var step = state.grid;
-    var s = state.view.scale;
-    if (s * step < 6) return; // grid too dense to draw
-    var topLeft = toPlan(0, 0), botRight = toPlan(canvasW, canvasH);
-    ctx.strokeStyle = 'rgba(31,41,55,0.06)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (var x = Math.floor(topLeft.x / step) * step; x <= botRight.x; x += step) {
-      var sx = toScreen(x, 0).x;
-      ctx.moveTo(sx, 0); ctx.lineTo(sx, canvasH);
-    }
-    for (var y = Math.floor(topLeft.y / step) * step; y <= botRight.y; y += step) {
-      var sy = toScreen(0, y).y;
-      ctx.moveTo(0, sy); ctx.lineTo(canvasW, sy);
-    }
-    ctx.stroke();
-    // 1 m major lines
-    if (step < 1) {
-      ctx.strokeStyle = 'rgba(31,41,55,0.12)';
-      ctx.beginPath();
-      for (var mx = Math.floor(topLeft.x); mx <= botRight.x; mx += 1) {
-        var mxp = toScreen(mx, 0).x;
-        ctx.moveTo(mxp, 0); ctx.lineTo(mxp, canvasH);
-      }
-      for (var my = Math.floor(topLeft.y); my <= botRight.y; my += 1) {
-        var myp = toScreen(0, my).y;
-        ctx.moveTo(0, myp); ctx.lineTo(canvasW, myp);
-      }
-      ctx.stroke();
-    }
-  }
-
-  function drawGhostFloor(prev) {
-    ctx.save();
-    ctx.globalAlpha = 0.18;
-    ctx.strokeStyle = WALL_COLOR;
-    ctx.lineWidth = 2;
-    prev.walls.forEach(function (w) {
-      var a = toScreen(w.x1, w.y1), b = toScreen(w.x2, w.y2);
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    });
-    ctx.restore();
-  }
-
-  function drawRoom(room) {
-    var pts = room.points.map(function (p) { return toScreen(p[0], p[1]); });
-    ctx.beginPath();
-    pts.forEach(function (p, i) { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
-    ctx.closePath();
-    ctx.fillStyle = isSelected('room', room.id) ? 'rgba(15,118,110,0.12)' : 'rgba(15,118,110,0.045)';
-    ctx.fill();
-    if (isSelected('room', room.id)) {
-      ctx.strokeStyle = SELECT_COLOR; ctx.lineWidth = 1.5; ctx.stroke();
-    }
-    // Label at the polygon centroid.
-    var cx = 0, cy = 0;
-    room.points.forEach(function (p) { cx += p[0]; cy += p[1]; });
-    cx /= room.points.length; cy /= room.points.length;
-    var s = toScreen(cx, cy);
-    ctx.fillStyle = '#4b5563';
-    ctx.font = '12px -apple-system, "Segoe UI", Roboto, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(room.name, s.x, s.y);
-  }
-
-  function drawWall(wall, openings) {
-    var segs = G.splitWallAtOpenings(wall, openings);
-    var thick = Math.max(3, wall.thickness * state.view.scale);
-    ctx.strokeStyle = isSelected('wall', wall.id) ? SELECT_COLOR : WALL_COLOR;
-    ctx.lineWidth = thick;
-    ctx.lineCap = 'round';
-    segs.forEach(function (s) {
-      var a = toScreen(s.x1, s.y1), b = toScreen(s.x2, s.y2);
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    });
-  }
-
-  function drawOpening(o) {
-    var e = G.openingEnds(o);
-    var a = toScreen(e.x1, e.y1), b = toScreen(e.x2, e.y2);
-    var hinge = toScreen(o.x, o.y);
-    var lenPx = G.dist(e.x1, e.y1, e.x2, e.y2) * state.view.scale;
-    var sel = isSelected('opening', o.id);
-    if (o.type === 'door') {
-      // Closed leaf: dotted line along the wall.
-      ctx.strokeStyle = sel ? SELECT_COLOR : DOOR_COLOR;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([0.1, 6]);
-      ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-      // Swing arc: dotted quarter circle from the closed leaf to open.
-      var dir = G.openingDir(o);
-      var perp = o.swing === 'ccw'
-        ? { x: dir.y, y: -dir.x }
-        : { x: -dir.y, y: dir.x };
-      var end = toScreen(o.x + perp.x * o.length, o.y + perp.y * o.length);
-      var startAngle = Math.atan2(a.y - hinge.y, a.x - hinge.x);
-      var endAngle = Math.atan2(end.y - hinge.y, end.x - hinge.x);
-      ctx.beginPath();
-      ctx.arc(hinge.x, hinge.y, lenPx, startAngle, endAngle, o.swing === 'ccw');
-      ctx.stroke();
-      // Open leaf: dotted line from the hinge, perpendicular to the wall.
-      ctx.beginPath(); ctx.moveTo(hinge.x, hinge.y); ctx.lineTo(end.x, end.y); ctx.stroke();
-      ctx.setLineDash([]);
-      // Hinge dot.
-      ctx.fillStyle = sel ? SELECT_COLOR : DOOR_COLOR;
-      ctx.beginPath(); ctx.arc(hinge.x, hinge.y, 3, 0, Math.PI * 2); ctx.fill();
-    } else {
-      // Window: light blue glass bar with frame ticks.
-      ctx.strokeStyle = sel ? SELECT_COLOR : WINDOW_COLOR;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-      ctx.lineWidth = 1;
-      var dir2 = G.openingDir(o);
-      var nx = -dir2.y, ny = dir2.x;
-      [0.25, 0.75].forEach(function (t) {
-        var px = toScreen(o.x + dir2.x * o.length * t, o.y + dir2.y * o.length * t);
-        ctx.beginPath();
-        ctx.moveTo(px.x - nx * 4, px.y - ny * 4);
-        ctx.lineTo(px.x + nx * 4, px.y + ny * 4);
-        ctx.stroke();
-      });
-    }
-  }
-
-  function drawStairs(s) {
-    var a = toScreen(s.x, s.y);
-    var wPx = s.w * state.view.scale, hPx = s.h * state.view.scale;
-    ctx.save();
-    ctx.translate(a.x + wPx / 2, a.y + hPx / 2);
-    ctx.rotate((s.angle || 0) * Math.PI / 180);
-    ctx.strokeStyle = isSelected('stairs', s.id) ? SELECT_COLOR : WALL_COLOR;
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(-wPx / 2, -hPx / 2, wPx, hPx);
-    var steps = s.steps || 10;
-    ctx.beginPath();
-    for (var i = 1; i < steps; i++) {
-      var yy = -hPx / 2 + (hPx / steps) * i;
-      ctx.moveTo(-wPx / 2, yy); ctx.lineTo(wPx / 2, yy);
-    }
-    ctx.stroke();
-    // Up arrow.
-    ctx.beginPath();
-    ctx.moveTo(0, hPx / 2 - 6); ctx.lineTo(0, -hPx / 2 + 6);
-    ctx.moveTo(-5, -hPx / 2 + 12); ctx.lineTo(0, -hPx / 2 + 6); ctx.lineTo(5, -hPx / 2 + 12);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  function drawItem(it) {
-    var type = Catalog.getType(it.type);
-    var a = toScreen(it.x, it.y);
-    var wPx = it.w * state.view.scale, hPx = it.h * state.view.scale;
-    var sel = isSelected('item', it.id);
-    var isDevice = !!it.entity_id;
-    ctx.save();
-    ctx.translate(a.x + wPx / 2, a.y + hPx / 2);
-    ctx.rotate((it.angle || 0) * Math.PI / 180);
-    var color = type ? type.color : '#9aa5b1';
-    if (it.shape === 'polygon' && it.points) {
-      // Custom polygon (e.g. the diagonal kitchen counter).
-      ctx.beginPath();
-      it.points.forEach(function (p, i) {
-        var px = -wPx / 2 + p[0] * wPx, py = -hPx / 2 + p[1] * hPx;
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      });
-      ctx.closePath();
-      ctx.fillStyle = color;
-      ctx.globalAlpha = 0.75;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = sel ? SELECT_COLOR : 'rgba(31,41,55,0.6)';
-      ctx.lineWidth = sel ? 2 : 1;
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = color;
-      ctx.globalAlpha = isDevice ? 0.85 : 0.7;
-      ctx.fillRect(-wPx / 2, -hPx / 2, wPx, hPx);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = sel ? SELECT_COLOR : (isDevice ? '#d97706' : 'rgba(31,41,55,0.55)');
-      ctx.lineWidth = sel ? 2 : 1;
-      ctx.strokeRect(-wPx / 2, -hPx / 2, wPx, hPx);
-      if (type) Catalog.drawDetail(ctx, type.detail, wPx, hPx);
-      if (isDevice) {
-        // Status dot: green when the entity is active in HA.
-        ctx.fillStyle = HA.entityActive(it.entity_id) ? '#22c55e' : '#9ca3af';
-        ctx.beginPath(); ctx.arc(wPx / 2 - 7, -hPx / 2 + 7, 4, 0, Math.PI * 2); ctx.fill();
-      }
-    }
-    ctx.restore();
-    // Name label under larger items.
-    if (wPx > 55 && state.view.scale > 28) {
-      ctx.fillStyle = '#4b5563';
-      ctx.font = '11px -apple-system, "Segoe UI", Roboto, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillText(it.name, a.x + wPx / 2, a.y + hPx + 3);
-    }
-  }
-
-  function drawWallChain() {
-    var pts = state.wallChain.points;
-    if (pts.length < 1) return;
-    var last = pts[pts.length - 1];
-    var cur = state.wallChain.preview || last;
-    ctx.strokeStyle = SELECT_COLOR;
-    ctx.lineWidth = 2;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    pts.forEach(function (p, i) {
-      var s = toScreen(p.x, p.y);
-      if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
-    });
-    var c = toScreen(cur.x, cur.y);
-    ctx.lineTo(c.x, c.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    // Live length + angle label on the current segment.
-    var len = G.dist(last.x, last.y, cur.x, cur.y);
-    var ang = Math.atan2(cur.y - last.y, cur.x - last.x) * 180 / Math.PI;
-    var label = fmtLen(len) + ' · ' + G.formatAngle(ang);
-    var mid = toScreen((last.x + cur.x) / 2, (last.y + cur.y) / 2);
-    ctx.font = '12px -apple-system, "Segoe UI", Roboto, sans-serif';
-    var tw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(31,41,55,0.85)';
-    ctx.fillRect(mid.x - tw / 2 - 6, mid.y - 20, tw + 12, 18);
-    ctx.fillStyle = '#fff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, mid.x, mid.y - 11);
-  }
-
-  function drawRoomDraft() {
-    var pts = state.roomDraft.points;
-    ctx.strokeStyle = SELECT_COLOR;
-    ctx.lineWidth = 2;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    pts.forEach(function (p, i) {
-      var s = toScreen(p.x, p.y);
-      if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
-    });
-    if (state.roomDraft.preview) {
-      var c = toScreen(state.roomDraft.preview.x, state.roomDraft.preview.y);
-      ctx.lineTo(c.x, c.y);
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
-  var marquee = null;
-  function drawMarquee() {
-    ctx.strokeStyle = SELECT_COLOR;
-    ctx.fillStyle = 'rgba(15,118,110,0.08)';
-    ctx.lineWidth = 1;
-    var x = Math.min(marquee.x1, marquee.x2), y = Math.min(marquee.y1, marquee.y2);
-    var w = Math.abs(marquee.x2 - marquee.x1), h = Math.abs(marquee.y2 - marquee.y1);
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeRect(x, y, w, h);
-  }
-
-  function drawSelectionHandles() {
-    state.selection.forEach(function (sel) {
-      var f = floor();
-      if (sel.kind === 'item') {
-        var it = f.items.find(function (i) { return i.id === sel.id; });
-        if (!it) return;
-        var c = { x: it.x + it.w / 2, y: it.y + it.h / 2 };
-        var ang = (it.angle || 0) * Math.PI / 180;
-        [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (corner) {
-          var dx = corner[0] * it.w / 2, dy = corner[1] * it.h / 2;
-          var rx = c.x + dx * Math.cos(ang) - dy * Math.sin(ang);
-          var ry = c.y + dx * Math.sin(ang) + dy * Math.cos(ang);
-          var s = toScreen(rx, ry);
-          ctx.fillStyle = '#fff';
-          ctx.strokeStyle = SELECT_COLOR;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.arc(s.x, s.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        });
-      } else if (sel.kind === 'wall') {
-        var w = f.walls.find(function (ww) { return ww.id === sel.id; });
-        if (!w) return;
-        [[w.x1, w.y1], [w.x2, w.y2]].forEach(function (p) {
-          var s = toScreen(p[0], p[1]);
-          ctx.fillStyle = '#fff';
-          ctx.strokeStyle = SELECT_COLOR;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.arc(s.x, s.y, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        });
-      }
-    });
-  }
-
-  // ------------------------------------------------- hit testing & selection
-
-  function hitTest(px, py) {
-    var f = floor();
-    var tol = 8 / state.view.scale; // 8 screen px in plan units
-    var i, it;
-    // Items first (topmost). In Appliances mode and in View mode only
-    // items are selectable — the structure is locked / read-only there.
+  /**
+   * Pick the thing under the cursor (raycast). In View mode and in
+   * Appliances mode only items are selectable — the structure is
+   * locked / read-only there.
+   */
+  function pickAt(clientX, clientY) {
+    if (!view) return null;
+    var hit = view.pick(clientX, clientY);
+    if (!hit) return null;
     var itemsOnly = state.mode === 'view' ||
       (state.mode === 'edit' && state.editSub === 'appliances');
-    for (i = f.items.length - 1; i >= 0; i--) {
-      it = f.items[i];
-      if (G.pointInRect(px, py, it)) return { kind: 'item', id: it.id };
-    }
-    if (itemsOnly) return null;
-    // Structure below (Floorplan mode only).
-    for (i = f.openings.length - 1; i >= 0; i--) {
-      var o = f.openings[i];
-      var e = G.openingEnds(o);
-      if (G.distToSegment(px, py, e.x1, e.y1, e.x2, e.y2) < tol) return { kind: 'opening', id: o.id };
-    }
-    for (i = f.walls.length - 1; i >= 0; i--) {
-      var w = f.walls[i];
-      if (G.distToSegment(px, py, w.x1, w.y1, w.x2, w.y2) < tol + w.thickness / 2) {
-        return { kind: 'wall', id: w.id };
-      }
-    }
-    for (i = (f.stairs || []).length - 1; i >= 0; i--) {
-      var s = f.stairs[i];
-      if (G.pointInRect(px, py, s)) return { kind: 'stairs', id: s.id };
-    }
-    for (i = f.rooms.length - 1; i >= 0; i--) {
-      if (G.pointInPolygon(px, py, f.rooms[i].points)) return { kind: 'room', id: f.rooms[i].id };
-    }
-    return null;
+    if (itemsOnly && hit.kind !== 'item') return null;
+    return hit;
   }
 
   function findSelected(kind, id) {
@@ -581,16 +234,16 @@
 
   function selectOnly(hit) {
     state.selection = hit ? [hit] : [];
+    if (view) view.setSelection(state.selection);
     renderInspector();
-    drawPlan();
   }
 
   function toggleSelect(hit) {
     var idx = state.selection.findIndex(function (s) { return s.kind === hit.kind && s.id === hit.id; });
     if (idx >= 0) state.selection.splice(idx, 1);
     else state.selection.push(hit);
+    if (view) view.setSelection(state.selection);
     renderInspector();
-    drawPlan();
   }
 
   function selectInRect(p1, p2) {
@@ -612,8 +265,8 @@
       });
     }
     state.selection = sel;
+    if (view) view.setSelection(state.selection);
     renderInspector();
-    drawPlan();
   }
 
   function deleteSelection() {
@@ -703,7 +356,7 @@
         }
       });
     }
-    drawPlan();
+    refreshView();
     renderInspector();
   }
 
@@ -716,32 +369,38 @@
   }
 
   // ------------------------------------------------------- pointer input
+  // All editing happens on the flat view: the pointer is raycast onto
+  // the floor plane, and the tools edit the base file. The 3D view has
+  // its own orbit controls inside the View and ignores these handlers.
 
-  var drag = null; // {mode, startPlan, moved, snapshotTaken, ...}
+  var drag = null; // {mode, startPlan, moved, ...}
 
-  function canvasPos(e) {
-    var rect = canvas.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  function viewDom() {
+    return view ? view.getDomElement() : null;
   }
 
-  function bindCanvas() {
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', function () { drag = null; marquee = null; drawPlan(); });
-    canvas.addEventListener('wheel', function (e) {
+  function bindViewInput() {
+    var el = viewDom();
+    if (!el) return;
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('pointermove', onPointerMove);
+    el.addEventListener('pointerup', onPointerUp);
+    el.addEventListener('pointercancel', function () {
+      drag = null;
+      if (view) view.setRubberRect(null, null);
+    });
+    el.addEventListener('wheel', function (e) {
+      if (!view || view.view !== 'flat') return; // 3D view: the orbit handler zooms
       e.preventDefault();
-      var pos = canvasPos(e);
-      var before = toPlan(pos.x, pos.y);
-      state.view.scale = Math.max(8, Math.min(200, state.view.scale * (e.deltaY < 0 ? 1.1 : 0.9)));
-      var after = toPlan(pos.x, pos.y);
-      state.view.ox += (after.x - before.x) * state.view.scale;
-      state.view.oy += (after.y - before.y) * state.view.scale;
-      drawPlan();
+      view.zoomFlatAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.1 : 0.9);
     }, { passive: false });
-    canvas.addEventListener('contextmenu', function (e) {
+    el.addEventListener('contextmenu', function (e) {
       e.preventDefault();
       cancelTransient();
+    });
+    el.addEventListener('dblclick', function () {
+      if (state.wallChain) finishWallChain();
+      else if (state.roomDraft) finishRoomDraft();
     });
   }
 
@@ -750,25 +409,30 @@
     state.wallChain = null;
     state.roomDraft = null;
     if (state.placing) { state.placing = null; renderFloatPanel(); }
+    if (view) {
+      view.setWallChain(null);
+      view.setRoomDraft(null);
+    }
     updateHint();
-    drawPlan();
   }
 
   function onPointerDown(e) {
-    canvas.setPointerCapture(e.pointerId);
-    var pos = canvasPos(e);
-    var plan = toPlan(pos.x, pos.y);
+    if (!view || view.view !== 'flat') return;
+    var el = viewDom();
+    if (el) el.setPointerCapture(e.pointerId);
+    var plan = view.screenToPlan(e.clientX, e.clientY);
+    if (!plan) return;
     var alt = e.altKey;
 
     // Alt + drag with Select and nothing selected = pan.
     if (alt && state.tool === 'select' && !state.selection.length) {
-      drag = { mode: 'pan', last: pos };
-      canvas.style.cursor = 'grabbing';
+      drag = { mode: 'pan', last: { x: e.clientX, y: e.clientY } };
+      if (el) el.style.cursor = 'grabbing';
       return;
     }
     if (state.tool === 'pan' || e.button === 1) {
-      drag = { mode: 'pan', last: pos };
-      canvas.style.cursor = 'grabbing';
+      drag = { mode: 'pan', last: { x: e.clientX, y: e.clientY } };
+      if (el) el.style.cursor = 'grabbing';
       return;
     }
 
@@ -795,13 +459,13 @@
       return;
     }
     if (state.tool === 'erase') {
-      var hit = hitTest(plan.x, plan.y);
+      var hit = pickAt(e.clientX, e.clientY);
       if (hit) { state.selection = [hit]; deleteSelection(); }
       return;
     }
 
     // Select tool (also the only tool in View mode).
-    var hit2 = hitTest(plan.x, plan.y);
+    var hit2 = pickAt(e.clientX, e.clientY);
     if (e.shiftKey && hit2) {
       toggleSelect(hit2);
       return;
@@ -824,123 +488,111 @@
   }
 
   function onPointerMove(e) {
-    var pos = canvasPos(e);
-    var plan = toPlan(pos.x, pos.y);
+    if (!view || view.view !== 'flat') return;
+    var plan = view.screenToPlan(e.clientX, e.clientY);
     updateCursorPos(plan);
+    var el = viewDom();
 
     // Wall pencil preview (free angle; Shift constrains to 45°).
     if (state.wallChain) {
       var last = state.wallChain.points[state.wallChain.points.length - 1];
       state.wallChain.preview = wallSnapPoint(last, plan, e.shiftKey);
+      view.setWallChain(state.wallChain);
       updateHint();
-      drawPlan();
       return;
     }
     if (state.roomDraft) {
       state.roomDraft.preview = { x: G.snap(plan.x, state.grid), y: G.snap(plan.y, state.grid) };
-      drawPlan();
+      view.setRoomDraft(state.roomDraft);
       return;
     }
 
     if (!drag) {
       // Hover cursor: grab hand when Alt is held over empty space.
-      if (e.altKey && state.tool === 'select' && !state.selection.length) {
-        canvas.style.cursor = 'grab';
-      } else {
-        canvas.style.cursor = state.tool === 'select' ? 'default' : 'crosshair';
+      if (el) {
+        if (e.altKey && state.tool === 'select' && !state.selection.length) {
+          el.style.cursor = 'grab';
+        } else {
+          el.style.cursor = state.tool === 'select' ? 'default' : 'crosshair';
+        }
       }
       return;
     }
 
     if (drag.mode === 'pan') {
-      state.view.ox += pos.x - drag.last.x;
-      state.view.oy += pos.y - drag.last.y;
-      drag.last = pos;
-      drawPlan();
+      view.panFlat(e.clientX - drag.last.x, e.clientY - drag.last.y);
+      drag.last = { x: e.clientX, y: e.clientY };
       return;
     }
     if (drag.mode === 'move') {
-      var dx = plan.x - drag.last.x, dy = plan.y - drag.last.y;
       if (!drag.moved) { snapshot(); drag.moved = true; }
       // Dragging snaps to the grid; arrow keys do not.
       var sx = G.snap(plan.x, state.grid) - G.snap(drag.last.x, state.grid);
       var sy = G.snap(plan.y, state.grid) - G.snap(drag.last.y, state.grid);
       if (sx !== 0 || sy !== 0) moveSelection(sx, sy, false);
       drag.last = plan;
-      void dx; void dy;
       return;
     }
     if (drag.mode === 'marquee') {
       drag.current = plan;
-      marquee = { x1: drag.start.x, y1: drag.start.y, x2: plan.x, y2: plan.y };
-      // Convert to screen coords for drawing.
-      var a = toScreen(drag.start.x, drag.start.y), b = toScreen(plan.x, plan.y);
-      marquee = { x1: a.x, y1: a.y, x2: b.x, y2: b.y };
-      drawPlan();
+      view.setRubberRect(drag.start, plan);
       return;
     }
     if (drag.mode === 'stairs') {
       drag.current = plan;
-      drawPlan();
-      // Preview rect.
-      var s1 = toScreen(drag.start.x, drag.start.y), s2 = toScreen(plan.x, plan.y);
-      ctx.strokeStyle = SELECT_COLOR;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 4]);
-      ctx.strokeRect(Math.min(s1.x, s2.x), Math.min(s1.y, s2.y), Math.abs(s2.x - s1.x), Math.abs(s2.y - s1.y));
-      ctx.setLineDash([]);
+      view.setRubberRect(drag.start, plan);
       return;
     }
   }
 
   function onPointerUp(e) {
-    var pos = canvasPos(e);
-    var plan = toPlan(pos.x, pos.y);
-    canvas.style.cursor = 'default';
+    if (!view || view.view !== 'flat') return;
+    var plan = view.screenToPlan(e.clientX, e.clientY);
+    var el = viewDom();
+    if (el) el.style.cursor = 'default';
     // Wall pencil: a drag also places a segment (click places a point).
-    if (state.wallChain) {
+    if (state.wallChain && plan) {
       var last = state.wallChain.points[state.wallChain.points.length - 1];
       if (G.dist(plan.x, plan.y, last.x, last.y) > 0.05) wallPointerDown(plan, e);
     }
     if (!drag) return;
 
     if (drag.mode === 'marquee') {
-      marquee = null;
-      if (Math.hypot(plan.x - drag.start.x, plan.y - drag.start.y) > 0.05) {
+      view.setRubberRect(null, null);
+      if (plan && Math.hypot(plan.x - drag.start.x, plan.y - drag.start.y) > 0.05) {
         selectInRect(drag.start, plan);
       }
       drag = null;
-      drawPlan();
       return;
     }
     if (drag.mode === 'move') {
       if (drag.moved) saveLocal();
       drag = null;
       renderInspector();
-      drawPlan();
       return;
     }
     if (drag.mode === 'stairs') {
-      var w = Math.abs(plan.x - drag.start.x), h = Math.abs(plan.y - drag.start.y);
-      if (w > 0.3 && h > 0.3) {
-        snapshot();
-        var f = floor();
-        f.stairs = f.stairs || [];
-        f.stairs.push({
-          id: G.uid('stairs'), name: 'Stairs',
-          x: Math.min(drag.start.x, plan.x), y: Math.min(drag.start.y, plan.y),
-          w: w, h: h, angle: 0, steps: Math.max(4, Math.round(h / 0.25)),
-        });
-        saveLocal();
-        renderAll();
-        toast('Stairs added');
+      view.setRubberRect(null, null);
+      if (plan) {
+        var w = Math.abs(plan.x - drag.start.x), h = Math.abs(plan.y - drag.start.y);
+        if (w > 0.3 && h > 0.3) {
+          snapshot();
+          var f = floor();
+          f.stairs = f.stairs || [];
+          f.stairs.push({
+            id: G.uid('stairs'), name: 'Stairs',
+            x: Math.min(drag.start.x, plan.x), y: Math.min(drag.start.y, plan.y),
+            w: w, h: h, angle: 0, steps: Math.max(4, Math.round(h / 0.25)),
+          });
+          saveLocal();
+          renderAll();
+          toast('Stairs added');
+        }
       }
       drag = null;
-      drawPlan();
       return;
     }
     drag = null;
-    drawPlan();
   }
 
   // ------------------------------------------------------------ wall pencil
@@ -966,7 +618,7 @@
     if (!state.wallChain) {
       state.wallChain = { points: [p], preview: null };
       updateHint();
-      drawPlan();
+      if (view) view.setWallChain(state.wallChain);
       return;
     }
     var last = state.wallChain.points[state.wallChain.points.length - 1];
@@ -986,14 +638,14 @@
   function finishWallChain() {
     state.wallChain = null;
     updateHint();
-    drawPlan();
+    if (view) view.setWallChain(null);
   }
 
   function roomPointerDown(plan) {
     var p = { x: G.snap(plan.x, state.grid), y: G.snap(plan.y, state.grid) };
     if (!state.roomDraft) {
       state.roomDraft = { points: [p], preview: null };
-      drawPlan();
+      if (view) view.setRoomDraft(state.roomDraft);
       return;
     }
     var pts = state.roomDraft.points;
@@ -1003,13 +655,14 @@
       return;
     }
     pts.push(p);
-    drawPlan();
+    if (view) view.setRoomDraft(state.roomDraft);
   }
 
   function finishRoomDraft() {
     var pts = state.roomDraft.points;
     state.roomDraft = null;
-    if (pts.length < 3) { drawPlan(); return; }
+    if (view) view.setRoomDraft(null);
+    if (pts.length < 3) return;
     snapshot();
     var f = floor();
     var room = {
@@ -1079,12 +732,12 @@
     // Tool stays armed: click again to place another of the same type.
   }
 
-  /** A device item was tapped in View mode (2D or 3D). */
+  /** A device item was tapped in View mode (flat view or 3D). */
   function deviceTap(item) {
     if (HA.connected()) {
       HA.toggle(item.entity_id);
       toast(item.name + ': toggling…');
-      setTimeout(function () { if (view3d) view3d.refreshDevices(); drawPlan(); }, 900);
+      setTimeout(function () { if (view) view.refreshDevices(); }, 900);
     } else {
       var st = HA.entityLabel(item.entity_id);
       toast(item.name + ' — not connected to Home Assistant. Open this in HA to control it.' +
@@ -1308,9 +961,12 @@
     state.wallChain = null;
     state.roomDraft = null;
     $('floatPanel').classList.add('hidden');
+    if (view) {
+      view.setWallChain(null);
+      view.setRoomDraft(null);
+    }
     updateRailActive();
     updateHint();
-    drawPlan();
   }
 
   // Floating type panel: 5-wide grid, opens right of the rail.
@@ -1390,53 +1046,12 @@
     $('view3dControls').classList.toggle('hidden', mode !== 'view');
     $('modeLabel').textContent = mode === 'view' ? 'View' : (state.editSub === 'floorplan' ? 'Edit · Floorplan' : 'Edit · Appliances');
     setTool('select');
-    if (mode === 'view') {
-      showView3d(state.view3dOn);
-    } else {
-      showView3d(false);
-    }
+    applyViewMode();
     renderFloorTabs();
     renderRail();
     renderInspector();
     updateHint();
-    drawPlan();
-  }
-
-  function showView3d(on) {
-    state.view3dOn = on;
-    $('btnView3d').classList.toggle('active', on);
-    $('btnView2d').classList.toggle('active', !on);
-    $('planCanvas').classList.toggle('hidden', on);
-    $('view3d').classList.toggle('hidden', !on);
-    if (on) {
-      if (!view3d) {
-        if (!global.THREE) {
-          $('view3d').innerHTML = '<div class="empty-note" style="padding:24px">3D view needs Three.js (vendor/three.min.js). ' +
-            'It may have failed to load — check the file is present.</div>';
-          return;
-        }
-        try {
-          view3d = new global.HomemakerView3D(view3dEl, {
-            onDeviceTap: function (entityId) {
-              var item = floor().items.find(function (i) { return i.entity_id === entityId; });
-              if (item) deviceTap(item);
-            },
-          });
-        } catch (err) {
-          // No WebGL (or another renderer problem): fall back to the 2D plan.
-          state.view3dOn = false;
-          $('btnView3d').classList.remove('active');
-          $('btnView2d').classList.add('active');
-          $('planCanvas').classList.remove('hidden');
-          $('view3d').classList.add('hidden');
-          toast('3D view is not available here — showing the 2D plan.', 4000);
-          return;
-        }
-      }
-      view3d.setData(floor());
-      view3d.setLowWalls(state.lowWalls);
-      view3d.resize();
-    }
+    renderAll();
   }
 
   // ------------------------------------------------------------- hints
@@ -1517,10 +1132,6 @@
       e.preventDefault();
       if (state.mode === 'edit') nudgeSelection(dx, dy);
     });
-    canvas.addEventListener('dblclick', function () {
-      if (state.wallChain) finishWallChain();
-      else if (state.roomDraft) finishRoomDraft();
-    });
   }
 
   // ------------------------------------------------------------- render all
@@ -1531,18 +1142,43 @@
     renderInspector();
     updateHint();
     updateUndoButtons();
-    drawPlan();
-    if (state.mode === 'view' && state.view3dOn && view3d) view3d.setData(floor());
+    if (view) {
+      view.setData(floor(), currentGhost());
+      view.setSelection(state.selection);
+      view.setWallChain(state.wallChain);
+      view.setRoomDraft(state.roomDraft);
+    }
   }
 
   // ------------------------------------------------------------------ init
 
   function init() {
-    canvas = $('planCanvas');
-    ctx = canvas.getContext('2d');
-    view3dEl = $('view3d');
+    viewEl = $('view3d');
 
-    bindCanvas();
+    // The single view: one renderer, one scene, two cameras. If
+    // Three.js or WebGL is unavailable the View degrades to a flat
+    // logical fallback (no rendering) and the app keeps working.
+    if (global.THREE && global.HomemakerView3D) {
+      try {
+        view = new global.HomemakerView3D(viewEl, {
+          onDeviceTap: function (entityId) {
+            var item = floor().items.find(function (i) { return i.entity_id === entityId; });
+            if (item) deviceTap(item);
+          },
+        });
+      } catch (err) {
+        view = null;
+      }
+    }
+    if (view && !view.available) {
+      // No WebGL: the flat view is the fallback.
+      state.view3dOn = false;
+    }
+    if (!view) {
+      viewEl.innerHTML = '<div class="empty-note" style="padding:24px">The 3D view needs Three.js (vendor/three.min.js) and WebGL. ' +
+        'It may have failed to load — check the file is present.</div>';
+    }
+    bindViewInput();
     bindKeyboard();
 
     $('modeView').onclick = function () { setMode('view'); };
@@ -1556,10 +1192,12 @@
       state.units = state.units === 'metric' ? 'imperial' : 'metric';
       $('btnUnits').textContent = state.units === 'metric' ? 'm' : 'ft';
       updateHint();
-      drawPlan();
       renderInspector();
     };
-    $('gridSelect').onchange = function () { state.grid = parseFloat($('gridSelect').value); drawPlan(); };
+    $('gridSelect').onchange = function () {
+      state.grid = parseFloat($('gridSelect').value);
+      if (view) view.setGridStep(state.grid);
+    };
 
     $('btnAddFloor').onclick = function () {
       snapshot();
@@ -1593,12 +1231,12 @@
       $('fileImport').value = '';
     };
 
-    $('btnView2d').onclick = function () { showView3d(false); };
-    $('btnView3d').onclick = function () { showView3d(true); };
+    $('btnView2d').onclick = function () { state.view3dOn = false; applyViewMode(); };
+    $('btnView3d').onclick = function () { state.view3dOn = true; applyViewMode(); };
     $('btnLowWalls').onclick = function () {
       state.lowWalls = !state.lowWalls;
       $('btnLowWalls').classList.toggle('active', state.lowWalls);
-      if (view3d) view3d.setLowWalls(state.lowWalls);
+      if (view) view.setLowWalls(state.lowWalls);
     };
 
     var panelVisible = true;
@@ -1607,7 +1245,7 @@
       $('inspector').classList.toggle('hidden', !v);
       $('edgeTab').classList.toggle('hidden', v);
       $('btnPanel').setAttribute('aria-pressed', v ? 'true' : 'false');
-      resizeCanvas();
+      if (view) view.resize();
     }
     $('btnPanel').onclick = function () { setPanel(!panelVisible); };
     $('btnClosePanel').onclick = function () { setPanel(false); };
@@ -1621,8 +1259,7 @@
 
     HA.onChange(function (connected) {
       if (connected) toast('Connected to Home Assistant');
-      if (view3d) view3d.refreshDevices();
-      drawPlan();
+      if (view) view.refreshDevices();
       renderInspector();
     });
     // A card wrapper may hand us hass later; poll gently for it.
@@ -1631,10 +1268,10 @@
       else if (HA.connected()) clearInterval(hassPoll);
     }, 2000);
 
-    global.addEventListener('resize', resizeCanvas);
+    global.addEventListener('resize', function () { if (view) view.resize(); });
 
     loadData().then(function (source) {
-      resizeCanvas();
+      if (view) view.resize();
       fitView();
       setMode('view'); // View is the default.
       renderAll();

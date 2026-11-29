@@ -91,8 +91,53 @@ function waitFor(fn, timeout = 5000) {
   check('View mode is default', doc.getElementById('modeView').classList.contains('active'));
   check('HA status shows not connected', doc.getElementById('haStatus').textContent.includes('not connected'));
   check('floor tab rendered', doc.getElementById('floorTabs').textContent.includes('Ground Floor'));
-  check('2D fallback shown (no WebGL in jsdom)', !doc.getElementById('planCanvas').classList.contains('hidden'));
+  // No WebGL in jsdom, so the View degrades: the flat view is the
+  // fallback (the 2D button is active, the 3D button is not).
+  check('flat view fallback shown (no WebGL in jsdom)', doc.getElementById('btnView2d').classList.contains('active'));
+  check('3D button not active without WebGL', !doc.getElementById('btnView3d').classList.contains('active'));
   check('Homemaker API exposed', !!window.Homemaker && typeof window.Homemaker.connect === 'function');
+
+  // The single scene builder: one floor in, one house out. Verify it
+  // directly (no renderer needed — the scene graph is plain JS).
+  const Scene = window.HomemakerScene;
+  const demo = JSON.parse(apartment);
+  const hasPickable = (built, kind, id) =>
+    built.pickables.some((p) => p.userData.kind === kind && p.userData.id === id);
+  demo.floors.forEach((fl, fi) => {
+    const built = Scene.buildFloor(fl, {});
+    check('scene builds ' + fl.name, !!built.group);
+    check('every wall pickable (' + fl.name + ')', fl.walls.every((w) => hasPickable(built, 'wall', w.id)));
+    check('every room pickable (' + fl.name + ')', fl.rooms.every((r) => hasPickable(built, 'room', r.id)));
+    check('every opening pickable (' + fl.name + ')', fl.openings.every((o) => hasPickable(built, 'opening', o.id)));
+    check('every item pickable (' + fl.name + ')', fl.items.every((it) => hasPickable(built, 'item', it.id)));
+    check('labels = rooms (' + fl.name + ')', built.labels.length === fl.rooms.length);
+    (fl.stairs || []).forEach((st) => {
+      const sg = built.pickables.find((p) => p.userData.kind === 'stairs' && p.userData.id === st.id);
+      let steps = 0;
+      if (sg) sg.traverse((o) => { if (o.isMesh) steps++; });
+      check('stairs are real steps (' + fl.name + ')', steps === st.steps);
+    });
+    // An edit in the flat view must show in the 3D view because it is
+    // the same scene: move an item, rebuild, the holder follows.
+    const it0 = fl.items[0];
+    const holder0 = built.pickables.find((p) => p.userData.kind === 'item' && p.userData.id === it0.id);
+    check('item centred on footprint (' + fl.name + ')',
+      Math.abs(holder0.position.x - (it0.x + it0.w / 2)) < 1e-6 &&
+      Math.abs(holder0.position.z - (it0.y + it0.h / 2)) < 1e-6);
+    if (fi === 0) {
+      const moved = JSON.parse(JSON.stringify(fl));
+      moved.items[0].x += 1;
+      moved.items[0].y += 0.5;
+      const rebuilt = Scene.buildFloor(moved, {});
+      const holder1 = rebuilt.pickables.find((p) => p.userData.kind === 'item' && p.userData.id === it0.id);
+      check('moved item follows in the rebuilt scene',
+        Math.abs(holder1.position.x - (it0.x + 1 + it0.w / 2)) < 1e-6 &&
+        Math.abs(holder1.position.z - (it0.y + 0.5 + it0.h / 2)) < 1e-6);
+    }
+  });
+  check('grid builds', !!Scene.buildGrid(Scene.floorBounds(demo.floors[0]), 0.5));
+  check('door overlays build', !!Scene.buildDoorOverlays(demo.floors[0]));
+  check('ghost floor builds', !!Scene.buildGhostFloor(demo.floors[0]));
 
   // Switch to Edit / Floorplan and check the rail + lock badge.
   doc.getElementById('modeEdit').click();

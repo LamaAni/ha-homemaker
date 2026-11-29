@@ -1,55 +1,114 @@
-// Homemaker — 3D view (Three.js, vendored in vendor/three.min.js).
+// Homemaker — the view manager.
 //
-// Builds a dollhouse model from a floor of the base file: floor slab,
-// room floors, walls (cut at doors and windows), glass panes, door
-// frames, and procedural furniture. Custom orbit controls — drag to
-// orbit, wheel to zoom, right-drag to pan — so there is no extra
-// dependency beyond Three.js itself. Clicking a device item calls back
-// to the app (onDeviceTap) for the Home Assistant toggle.
+// Owns ONE renderer and ONE scene (built by js/scene.js) and provides
+// two cameras on that same scene:
+//   - '3d': perspective dollhouse with orbit controls (drag to orbit,
+//     wheel to zoom, right-drag to pan).
+//   - 'flat': orthographic top-down plan, north up — a flat view of the
+//     SAME 3D model, never a separate drawing.
+// Switching views changes the camera only; the scene is never rebuilt
+// for a view switch. Editing happens on the flat view: the app drives
+// picking and dragging through the methods here, and the overlays
+// (grid, selection, door swings, drafts, ghost floor) live in this
+// scene, visible only in the flat view.
 (function (global) {
   'use strict';
 
   var G = global.HomemakerGeom;
-  var M3D = global.HomemakerModel3D;
+  var Scene = global.HomemakerScene;
 
-  var WALL_COLOR = 0xf5f4ef;
-  var FLOOR_COLOR = 0xc9a06b;
-  var SLAB_COLOR = 0x8a7a63;
-  var GLASS_COLOR = 0x9fc8e8;
-
-  function View3D(container, callbacks) {
+  function View(container, callbacks) {
     this.container = container;
     this.callbacks = callbacks || {};
+    this.available = true; // false when WebGL cannot be created
+    this.view = '3d'; // '3d' | 'flat'
     this.lowWalls = false;
+    this.editMode = false;
     this.floor = null;
-    this.built = false;
+    this.ghostFloor = null;
+    this.gridStep = 0.5;
 
-    var w = container.clientWidth || 800;
-    var h = container.clientHeight || 600;
-    this.renderer = new global.THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = global.THREE.PCFSoftShadowMap;
-    container.appendChild(this.renderer.domElement);
+    // Editor overlay state (stored here, rebuilt by refreshOverlays).
+    this.selection = [];
+    this.wallChain = null;
+    this.roomDraft = null;
+    this.rubberRect = null; // {p1, p2} in plan metres, or null
 
     this.scene = new global.THREE.Scene();
     this.scene.background = new global.THREE.Color(0xeef1f4);
-    this.camera = new global.THREE.PerspectiveCamera(45, w / h, 0.1, 500);
+    this.modelGroup = null;
+    this.pickables = [];
+    this.bounds = null;
 
-    // Orbit state: spherical coordinates around a target.
+    // Overlay groups. flatGroup shows in the flat view (grid, door
+    // swings); editGroup shows in the flat view while editing
+    // (selection, drafts, ghost floor). Each overlay has its own
+    // sub-group so a drag preview never rebuilds the grid.
+    this.flatGroup = new global.THREE.Group();
+    this.editGroup = new global.THREE.Group();
+    this.gridGroup = new global.THREE.Group();
+    this.doorGroup = new global.THREE.Group();
+    this.ghostGroup = new global.THREE.Group();
+    this.selectionGroup = new global.THREE.Group();
+    this.chainGroup = new global.THREE.Group();
+    this.draftGroup = new global.THREE.Group();
+    this.rubberGroup = new global.THREE.Group();
+    this.flatGroup.add(this.gridGroup);
+    this.flatGroup.add(this.doorGroup);
+    this.editGroup.add(this.ghostGroup);
+    this.editGroup.add(this.selectionGroup);
+    this.editGroup.add(this.chainGroup);
+    this.editGroup.add(this.draftGroup);
+    this.editGroup.add(this.rubberGroup);
+    this.scene.add(this.flatGroup);
+    this.scene.add(this.editGroup);
+
+    var w = container.clientWidth || 800;
+    var h = container.clientHeight || 600;
+    this.persp = new global.THREE.PerspectiveCamera(45, w / h, 0.1, 500);
+    this.ortho = new global.THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 200);
+    this.ortho.up.set(0, 0, -1); // north (-z) is up on screen
+    this.activeCamera = this.persp;
+
+    // Orbit state (3D view): spherical coordinates around a target.
     this.orbit = { theta: -0.7, phi: 0.95, radius: 22, target: null };
+    // Flat view state: plan centre (metres) + pixels per metre.
+    this.flat = { cx: 5, cz: 3.5, pxPerM: 50 };
+
+    try {
+      this.renderer = new global.THREE.WebGLRenderer({ antialias: true });
+      this.renderer.setSize(w, h);
+      this.renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = global.THREE.PCFSoftShadowMap;
+      container.appendChild(this.renderer.domElement);
+    } catch (err) {
+      // No WebGL (headless test, old browser): the app keeps working
+      // in the flat view as a logical fallback; nothing is rendered.
+      this.available = false;
+      this.renderer = null;
+      this.view = 'flat';
+      this.activeCamera = this.ortho;
+    }
+
+    this._lights();
     this._bindControls();
     this._animate = this._animate.bind(this);
-    this._raf = requestAnimationFrame(this._animate);
+    if (this.available) this._raf = global.requestAnimationFrame(this._animate);
   }
 
-  View3D.prototype._bindControls = function () {
+  // ------------------------------------------------------------ controls
+  // The orbit handlers only act in the 3D view; in the flat view the
+  // app owns the pointer (editing), so these return immediately.
+
+  View.prototype._bindControls = function () {
     var self = this;
+    if (!this.renderer) return;
     var el = this.renderer.domElement;
     var dragging = false, panning = false, lastX = 0, lastY = 0, downX = 0, downY = 0;
 
     el.addEventListener('pointerdown', function (e) {
+      if (self.view !== '3d') return;
       dragging = true;
       panning = e.button === 2 || e.button === 1;
       lastX = e.clientX; lastY = e.clientY;
@@ -57,7 +116,7 @@
       el.setPointerCapture(e.pointerId);
     });
     el.addEventListener('pointermove', function (e) {
-      if (!dragging) return;
+      if (self.view !== '3d' || !dragging) return;
       var dx = e.clientX - lastX, dy = e.clientY - lastY;
       lastX = e.clientX; lastY = e.clientY;
       if (panning) {
@@ -74,9 +133,10 @@
       }
     });
     function endDrag(e) {
+      if (self.view !== '3d') { dragging = false; panning = false; return; }
       // A click (no real drag) picks the object under the pointer.
       if (dragging && Math.abs(e.clientX - downX) < 5 && Math.abs(e.clientY - downY) < 5) {
-        self._pick(e);
+        self._pickDevice(e);
       }
       dragging = false;
       panning = false;
@@ -85,33 +145,28 @@
     el.addEventListener('pointercancel', function () { dragging = false; });
     el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     el.addEventListener('wheel', function (e) {
+      if (self.view !== '3d') return;
       e.preventDefault();
       self.orbit.radius = Math.max(4, Math.min(60, self.orbit.radius * (1 + Math.sign(e.deltaY) * 0.09)));
     }, { passive: false });
   };
 
-  View3D.prototype._pick = function (e) {
+  /** Click in the 3D view: tap a device item to toggle it in HA. */
+  View.prototype._pickDevice = function (e) {
     if (!this.callbacks.onDeviceTap) return;
-    var rect = this.renderer.domElement.getBoundingClientRect();
-    var mouse = new global.THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1);
-    var ray = new global.THREE.Raycaster();
-    ray.setFromCamera(mouse, this.camera);
-    var hits = ray.intersectObjects(this.scene.children, true);
-    for (var i = 0; i < hits.length; i++) {
-      var o = hits[i].object, node = o;
-      while (node) {
-        if (node.userData && node.userData.entityId) {
-          this.callbacks.onDeviceTap(node.userData.entityId, node.userData.itemId);
-          return;
-        }
-        node = node.parent;
-      }
+    var hit = this.pick(e.clientX, e.clientY);
+    if (!hit) return;
+    var node = hit.object, entityId = null;
+    while (node) {
+      if (node.userData && node.userData.entityId) { entityId = node.userData.entityId; break; }
+      node = node.parent;
     }
+    if (entityId) this.callbacks.onDeviceTap(entityId);
   };
 
-  View3D.prototype._lights = function () {
+  // ------------------------------------------------------------ scene
+
+  View.prototype._lights = function () {
     var hemi = new global.THREE.HemisphereLight(0xffffff, 0x8a7a63, 0.85);
     this.scene.add(hemi);
     var sun = new global.THREE.DirectionalLight(0xfff2dd, 1.1);
@@ -123,196 +178,318 @@
     this.scene.add(sun);
   };
 
-  View3D.prototype._clear = function () {
-    while (this.scene.children.length) {
-      var child = this.scene.children.pop();
-      child.traverse(function (o) {
-        if (o.geometry) o.geometry.dispose();
-        if (o.material) {
-          (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) { m.dispose(); });
-        }
-      });
-    }
-  };
-
-  View3D.prototype._box = function (group, color, cx, cy, cz, sx, sy, sz, opts) {
-    var m = new global.THREE.Mesh(
-      new global.THREE.BoxGeometry(sx, sy, sz),
-      new global.THREE.MeshStandardMaterial(Object.assign(
-        { color: color, roughness: 0.9, metalness: 0.02 }, opts || {})));
-    m.position.set(cx, cy, cz);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    group.add(m);
-    return m;
-  };
-
-  /** Plan (x, y-down) -> 3D (x, z = y). */
-  View3D.prototype._roomFloor = function (group, room) {
-    // Build the shape with y negated: after rotateX(-90°) a shape
-    // point (x, -y) lands at 3D (x, 0, y), matching plan space.
-    var shape = new global.THREE.Shape();
-    room.points.forEach(function (p, i) {
-      if (i === 0) shape.moveTo(p[0], -p[1]); else shape.lineTo(p[0], -p[1]);
-    });
-    shape.closePath();
-    var geo = new global.THREE.ShapeGeometry(shape);
-    geo.rotateX(-Math.PI / 2);
-    var mesh = new global.THREE.Mesh(geo, new global.THREE.MeshStandardMaterial({
-      color: FLOOR_COLOR, roughness: 0.95, side: global.THREE.DoubleSide,
-    }));
-    mesh.position.set(0, 0.012, 0);
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  };
-
-  View3D.prototype.setData = function (floor) {
-    this.floor = floor;
-    this._clear();
-    this._lights();
-    var group = new global.THREE.Group();
-    this.scene.add(group);
-    if (!floor) return;
-
-    var height = this.lowWalls ? 1.1 : (floor.wallHeight || 2.6);
-    var bounds = this._bounds(floor);
-
-    // Base slab under the whole plan.
-    this._box(group, SLAB_COLOR,
-      (bounds.minX + bounds.maxX) / 2, -0.03, (bounds.minY + bounds.maxY) / 2,
-      bounds.maxX - bounds.minX + 0.6, 0.06, bounds.maxY - bounds.minY + 0.6);
-
-    // Room floors.
-    var self = this;
-    floor.rooms.forEach(function (room) { self._roomFloor(group, room); });
-
-    // Walls, cut at openings.
-    floor.walls.forEach(function (wall) {
-      var segs = G.splitWallAtOpenings(wall, floor.openings);
-      segs.forEach(function (s) {
-        var len = G.dist(s.x1, s.y1, s.x2, s.y2);
-        var ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
-        var m = self._box(group, WALL_COLOR,
-          (s.x1 + s.x2) / 2, height / 2, (s.y1 + s.y2) / 2,
-          len, height, wall.thickness);
-        m.rotation.y = -ang; // box x-axis along the wall
-      });
-    });
-
-    // Openings: glass for windows, frames for doors.
-    floor.openings.forEach(function (o) {
-      var e = G.openingEnds(o);
-      var cx = (e.x1 + e.x2) / 2, cz = (e.y1 + e.y2) / 2;
-      var ang = Math.atan2(e.y2 - e.y1, e.x2 - e.x1);
-      if (o.type === 'window') {
-        var pane = new global.THREE.Mesh(
-          new global.THREE.PlaneGeometry(o.length, 1.4),
-          new global.THREE.MeshStandardMaterial({
-            color: GLASS_COLOR, transparent: true, opacity: 0.45,
-            roughness: 0.15, metalness: 0.4, side: global.THREE.DoubleSide,
-          }));
-        pane.position.set(cx, 1.15, cz);
-        pane.rotation.y = -ang;
-        group.add(pane);
-        // Sill + header, rotated to the wall direction.
-        var sill = self._box(group, WALL_COLOR, cx, 0.42, cz, o.length + 0.1, 0.08, 0.2);
-        sill.rotation.y = -ang;
-        var head = self._box(group, WALL_COLOR, cx, 1.95, cz, o.length + 0.1, 0.08, 0.2);
-        head.rotation.y = -ang;
-      } else {
-        // Door frame posts (no slab — see-through passage).
-        [[e.x1, e.y1], [e.x2, e.y2]].forEach(function (p) {
-          self._box(group, WALL_COLOR, p[0], height / 2, p[1], 0.08, height, 0.08);
+  function disposeGroup(group) {
+    if (!group) return;
+    group.traverse(function (o) {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+          if (m.map) m.map.dispose();
+          m.dispose();
         });
       }
     });
+  }
 
-    // Items (furniture + devices).
-    floor.items.forEach(function (item) {
-      var type = global.HomemakerCatalog.getType(item.type);
-      var color = type ? type.color : '#9aa5b1';
-      var model = M3D.buildItemModel(item.type, item.w, item.h, color);
-      // Models are built from their top-left corner, spanning (0,0)-(w,h).
-      // Centre each one on its item (holder at the item centre, model
-      // offset by -w/2,-h/2) so position AND rotation match the 2D view,
-      // which rotates around the item centre. Placing the model origin at
-      // the item centre instead shifts every item by half its size and
-      // swings rotated items around the wrong pivot.
-      var holder = new global.THREE.Group();
-      model.position.set(-item.w / 2, 0, -item.h / 2);
-      holder.add(model);
-      holder.position.set(item.x + item.w / 2, 0, item.y + item.h / 2);
-      holder.rotation.y = -((item.angle || 0) * Math.PI) / 180;
-      if (item.entity_id) {
-        holder.userData.entityId = item.entity_id;
-        holder.userData.itemId = item.id;
-        // Status dot: green when the entity is active (HA connected).
-        var active = global.HomemakerHA.entityActive(item.entity_id);
-        var dot = new global.THREE.Mesh(
-          new global.THREE.SphereGeometry(0.09, 12, 10),
-          new global.THREE.MeshStandardMaterial({
-            color: active ? 0x22c55e : 0x9ca3af, emissive: active ? 0x16a34a : 0x000000,
-          }));
-        dot.position.set(0, 0.55, 0);
-        holder.add(dot);
-      }
-      group.add(holder);
-    });
-
-    // Frame the camera on the plan.
-    var cx = (bounds.minX + bounds.maxX) / 2;
-    var cz = (bounds.minY + bounds.maxY) / 2;
+  /** Rebuild the house from the current floor. */
+  View.prototype.refreshModel = function () {
+    if (!this.floor) return;
+    if (this.modelGroup) {
+      this.scene.remove(this.modelGroup);
+      disposeGroup(this.modelGroup);
+    }
+    var built = Scene.buildFloor(this.floor, { lowWalls: this.lowWalls });
+    this.modelGroup = built.group;
+    this.pickables = built.pickables;
+    this.bounds = built.bounds;
+    this.scene.add(this.modelGroup);
+    // Make world matrices current now, so picking (which raycasts
+    // against them) is correct immediately, not only after the next
+    // render frame refreshes them.
+    this.scene.updateMatrixWorld(true);
+    // Frame the 3D camera on the plan (angle kept, target reset).
+    var cx = (this.bounds.minX + this.bounds.maxX) / 2;
+    var cz = (this.bounds.minY + this.bounds.maxY) / 2;
     this.orbit.target = new global.THREE.Vector3(cx, 0, cz);
-    var span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
+    var span = Math.max(this.bounds.maxX - this.bounds.minX, this.bounds.maxY - this.bounds.minY);
     this.orbit.radius = Math.max(10, span * 1.35);
-    this.built = true;
   };
 
-  View3D.prototype._bounds = function (floor) {
-    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    floor.walls.forEach(function (w) {
-      minX = Math.min(minX, w.x1, w.x2); maxX = Math.max(maxX, w.x1, w.x2);
-      minY = Math.min(minY, w.y1, w.y2); maxY = Math.max(maxY, w.y1, w.y2);
+  function clearGroup(group) {
+    while (group.children.length) {
+      var c = group.children.pop();
+      disposeGroup(c);
+    }
+  }
+
+  /** Rebuild the flat-view overlays from the stored editor state. */
+  View.prototype.refreshOverlays = function () {
+    if (!this.floor) return;
+    clearGroup(this.gridGroup);
+    clearGroup(this.doorGroup);
+    clearGroup(this.ghostGroup);
+    clearGroup(this.selectionGroup);
+    clearGroup(this.chainGroup);
+    clearGroup(this.draftGroup);
+    clearGroup(this.rubberGroup);
+    // Grid + door swings: flat view, both modes.
+    this.gridGroup.add(Scene.buildGrid(this.bounds || Scene.floorBounds(this.floor), this.gridStep));
+    this.doorGroup.add(Scene.buildDoorOverlays(this.floor));
+    // Edit-only overlays.
+    if (this.editMode) {
+      if (this.ghostFloor) this.ghostGroup.add(Scene.buildGhostFloor(this.ghostFloor));
+      this._rebuildSelection();
+      this._rebuildChain();
+      this._rebuildDraft();
+      this._rebuildRubber();
+    }
+    this.flatGroup.visible = this.view === 'flat';
+    this.editGroup.visible = this.view === 'flat' && this.editMode;
+  };
+
+  View.prototype._rebuildSelection = function () {
+    var self = this;
+    clearGroup(this.selectionGroup);
+    if (!this.floor) return;
+    this.selection.forEach(function (sel) {
+      self.selectionGroup.add(Scene.buildSelectionOutline(sel, self.floor));
     });
-    if (!isFinite(minX)) { minX = 0; minY = 0; maxX = 10; maxY = 6; }
-    return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
   };
 
-  View3D.prototype.setLowWalls = function (low) {
+  View.prototype._rebuildChain = function () {
+    clearGroup(this.chainGroup);
+    if (this.wallChain) this.chainGroup.add(Scene.buildWallChain(this.wallChain));
+  };
+
+  View.prototype._rebuildDraft = function () {
+    clearGroup(this.draftGroup);
+    if (this.roomDraft) this.draftGroup.add(Scene.buildRoomDraft(this.roomDraft));
+  };
+
+  View.prototype._rebuildRubber = function () {
+    clearGroup(this.rubberGroup);
+    var r = this.rubberRect;
+    if (!r) return;
+    var pts = [
+      { x: r.p1.x, y: r.p1.y }, { x: r.p2.x, y: r.p1.y },
+      { x: r.p2.x, y: r.p2.y }, { x: r.p1.x, y: r.p2.y },
+    ];
+    var loop = new global.THREE.LineLoop(
+      new global.THREE.BufferGeometry().setFromPoints(pts.map(function (p) {
+        return new global.THREE.Vector3(p.x, 0.05, p.y);
+      })),
+      new global.THREE.LineBasicMaterial({ color: 0x0f766e }));
+    this.rubberGroup.add(loop);
+    var fill = new global.THREE.Mesh(
+      new global.THREE.PlaneGeometry(Math.abs(r.p2.x - r.p1.x), Math.abs(r.p2.y - r.p1.y)),
+      new global.THREE.MeshBasicMaterial({
+        color: 0x0f766e, transparent: true, opacity: 0.08, side: global.THREE.DoubleSide,
+      }));
+    fill.rotation.x = -Math.PI / 2;
+    fill.position.set((r.p1.x + r.p2.x) / 2, 0.04, (r.p1.y + r.p2.y) / 2);
+    this.rubberGroup.add(fill);
+  };
+
+  View.prototype.refresh = function () {
+    this.refreshModel();
+    this.refreshOverlays();
+  };
+
+  View.prototype.setData = function (floor, ghostFloor) {
+    this.floor = floor || null;
+    this.ghostFloor = ghostFloor || null;
+    this.refresh();
+  };
+
+  View.prototype.setGhostFloor = function (ghostFloor) {
+    this.ghostFloor = ghostFloor || null;
+    clearGroup(this.ghostGroup);
+    if (this.ghostFloor && this.editMode) {
+      this.ghostGroup.add(Scene.buildGhostFloor(this.ghostFloor));
+    }
+  };
+
+  View.prototype.setEditMode = function (edit) {
+    this.editMode = !!edit;
+    this.refreshOverlays();
+  };
+
+  View.prototype.setGridStep = function (step) {
+    this.gridStep = step;
+    clearGroup(this.gridGroup);
+    if (this.floor) {
+      this.gridGroup.add(Scene.buildGrid(this.bounds || Scene.floorBounds(this.floor), this.gridStep));
+    }
+  };
+
+  View.prototype.setSelection = function (selection) {
+    this.selection = selection || [];
+    this._rebuildSelection();
+  };
+
+  View.prototype.setWallChain = function (chain) {
+    this.wallChain = chain || null;
+    this._rebuildChain();
+  };
+
+  View.prototype.setRoomDraft = function (draft) {
+    this.roomDraft = draft || null;
+    this._rebuildDraft();
+  };
+
+  View.prototype.setRubberRect = function (p1, p2) {
+    this.rubberRect = (p1 && p2) ? { p1: p1, p2: p2 } : null;
+    this._rebuildRubber();
+  };
+
+  View.prototype.setLowWalls = function (low) {
     this.lowWalls = !!low;
-    if (this.floor) this.setData(this.floor);
+    if (this.floor) this.refreshModel();
   };
 
   /** Refresh device status dots (call after HA state changes). */
-  View3D.prototype.refreshDevices = function () {
-    if (this.floor) this.setData(this.floor);
+  View.prototype.refreshDevices = function () {
+    if (this.floor) this.refreshModel();
   };
 
-  View3D.prototype.resize = function () {
+  // ------------------------------------------------------------ cameras
+
+  View.prototype.setView = function (v) {
+    this.view = (v === 'flat') ? 'flat' : '3d';
+    this.activeCamera = this.view === 'flat' ? this.ortho : this.persp;
+    this._updateOrtho();
+    this.refreshOverlays();
+  };
+
+  /** Frame the flat camera on the current floor (with padding). */
+  View.prototype.fitFlat = function () {
+    if (!this.bounds) return;
+    var pad = 1.2;
+    var spanX = this.bounds.maxX - this.bounds.minX + pad * 2;
+    var spanY = this.bounds.maxY - this.bounds.minY + pad * 2;
     var w = this.container.clientWidth || 800;
     var h = this.container.clientHeight || 600;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.flat.pxPerM = Math.max(8, Math.min(200, Math.min(w / spanX, h / spanY)));
+    this.flat.cx = (this.bounds.minX + this.bounds.maxX) / 2;
+    this.flat.cz = (this.bounds.minY + this.bounds.maxY) / 2;
+    this._updateOrtho();
+  };
+
+  View.prototype._updateOrtho = function () {
+    var w = this.container.clientWidth || 800;
+    var h = this.container.clientHeight || 600;
+    var halfW = w / 2 / this.flat.pxPerM;
+    var halfH = h / 2 / this.flat.pxPerM;
+    this.ortho.left = -halfW;
+    this.ortho.right = halfW;
+    this.ortho.top = halfH;
+    this.ortho.bottom = -halfH;
+    this.ortho.position.set(this.flat.cx, 20, this.flat.cz);
+    this.ortho.lookAt(this.flat.cx, 0, this.flat.cz);
+    this.ortho.updateProjectionMatrix();
+    // Make the camera matrices current now, so screenToPlan/pick are
+    // correct even before the first render frame refreshes them.
+    this.ortho.updateMatrixWorld();
+  };
+
+  /** Pan the flat camera by screen pixels (drag right = plan moves right). */
+  View.prototype.panFlat = function (dxPx, dyPx) {
+    this.flat.cx -= dxPx / this.flat.pxPerM;
+    this.flat.cz -= dyPx / this.flat.pxPerM;
+    this._updateOrtho();
+  };
+
+  /** Zoom the flat camera around the cursor (factor > 1 zooms in). */
+  View.prototype.zoomFlatAt = function (clientX, clientY, factor) {
+    var before = this.screenToPlan(clientX, clientY);
+    if (!before) return;
+    this.flat.pxPerM = Math.max(8, Math.min(200, this.flat.pxPerM * factor));
+    this._updateOrtho();
+    var after = this.screenToPlan(clientX, clientY);
+    if (!after) return;
+    this.flat.cx += before.x - after.x;
+    this.flat.cz += before.y - after.y;
+    this._updateOrtho();
+  };
+
+  View.prototype.resize = function () {
+    if (!this.available) return;
+    var w = this.container.clientWidth || 800;
+    var h = this.container.clientHeight || 600;
+    this.persp.aspect = w / h;
+    this.persp.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this._updateOrtho();
   };
 
-  View3D.prototype._animate = function () {
-    this._raf = requestAnimationFrame(this._animate);
-    var o = this.orbit;
-    if (!o.target) return;
-    var x = o.target.x + o.radius * Math.sin(o.phi) * Math.sin(o.theta);
-    var y = o.target.y + o.radius * Math.cos(o.phi);
-    var z = o.target.z + o.radius * Math.sin(o.phi) * Math.cos(o.theta);
-    this.camera.position.set(x, y, z);
-    this.camera.lookAt(o.target);
-    this.renderer.render(this.scene, this.camera);
+  // ------------------------------------------------------------ picking
+
+  View.prototype._ndc = function (clientX, clientY) {
+    var rect = this.renderer.domElement.getBoundingClientRect();
+    return new global.THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1);
   };
 
-  View3D.prototype.dispose = function () {
-    cancelAnimationFrame(this._raf);
-    this._clear();
-    this.renderer.dispose();
+  View.prototype._ray = function (clientX, clientY) {
+    var ray = new global.THREE.Raycaster();
+    ray.setFromCamera(this._ndc(clientX, clientY), this.activeCamera);
+    return ray;
   };
 
-  global.HomemakerView3D = View3D;
+  /** Plan point under the cursor (raycast onto the y=0 floor plane). */
+  View.prototype.screenToPlan = function (clientX, clientY) {
+    if (!this.available) return null;
+    var ray = this._ray(clientX, clientY);
+    var plane = new global.THREE.Plane(new global.THREE.Vector3(0, 1, 0), 0);
+    var p = new global.THREE.Vector3();
+    if (!ray.ray.intersectPlane(plane, p)) return null;
+    return { x: p.x, y: p.z };
+  };
+
+  /** The topmost pickable thing under the cursor, or null. */
+  View.prototype.pick = function (clientX, clientY) {
+    if (!this.available || !this.pickables.length) return null;
+    var ray = this._ray(clientX, clientY);
+    var hits = ray.intersectObjects(this.pickables, true);
+    for (var i = 0; i < hits.length; i++) {
+      var node = hits[i].object;
+      while (node) {
+        if (node.userData && node.userData.kind) {
+          return { kind: node.userData.kind, id: node.userData.id };
+        }
+        node = node.parent;
+      }
+    }
+    return null;
+  };
+
+  View.prototype.getDomElement = function () {
+    return this.renderer ? this.renderer.domElement : null;
+  };
+
+  // ------------------------------------------------------------ loop
+
+  View.prototype._animate = function () {
+    this._raf = global.requestAnimationFrame(this._animate);
+    if (!this.available) return;
+    if (this.view === '3d') {
+      var o = this.orbit;
+      if (!o.target) return;
+      var x = o.target.x + o.radius * Math.sin(o.phi) * Math.sin(o.theta);
+      var y = o.target.y + o.radius * Math.cos(o.phi);
+      var z = o.target.z + o.radius * Math.sin(o.phi) * Math.cos(o.theta);
+      this.persp.position.set(x, y, z);
+      this.persp.lookAt(o.target);
+    }
+    this.renderer.render(this.scene, this.activeCamera);
+  };
+
+  View.prototype.dispose = function () {
+    if (this._raf) global.cancelAnimationFrame(this._raf);
+    if (this.modelGroup) disposeGroup(this.modelGroup);
+    if (this.renderer) this.renderer.dispose();
+  };
+
+  global.HomemakerView3D = View;
 })(typeof window !== 'undefined' ? window : globalThis);

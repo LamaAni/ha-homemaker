@@ -68,10 +68,9 @@
       <div id="floatBody" class="float-grid"></div>
     </div>
 
-    <!-- Stage -->
+    <!-- Stage: one WebGL canvas for both views (3D + flat plan) -->
     <div id="stage">
-      <canvas id="planCanvas"></canvas>
-      <div id="view3d" class="hidden"></div>
+      <div id="view3d"></div>
       <div id="hintPill" class="hint-pill hidden"></div>
       <button id="edgeTab" class="edge-tab hidden" title="Show the inspector">‹ Inspector</button>
       <div id="toast" class="toast hidden"></div>
@@ -121,6 +120,7 @@
 <script src="js/catalog.js"></script>
 <script src="js/model3d.js"></script>
 <script src="js/ha.js"></script>
+<script src="js/scene.js"></script>
 <script src="js/view3d.js"></script>
 <script src="js/app.js"></script>
 </body>
