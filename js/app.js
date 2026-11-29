@@ -49,6 +49,40 @@
     }
     return Math.round(m * 100) + ' cm';
   }
+
+  // Item 17: wall height, stored per floor in the base file
+  // (floor.wallHeight, metres). The input shows it in the current
+  // units (m or ft); the status bar always shows it too.
+  function wallHeightM() {
+    return floor().wallHeight || 2.6;
+  }
+
+  function setWallHeight(m) {
+    m = Math.max(0.5, Math.min(6, m || 2.6));
+    snapshot();
+    floor().wallHeight = Math.round(m * 100) / 100;
+    saveLocal();
+    renderAll();
+    Log.event('floor', 'Wall height set to ' + floor().wallHeight + ' m');
+  }
+
+  function updateWallHeightUI() {
+    var input = $('inspWallHeight');
+    var label = $('wallHeightFieldLabel');
+    var bar = $('wallHeightLabel');
+    var h = wallHeightM();
+    if (input && document.activeElement !== input) {
+      if (state.units === 'imperial') {
+        input.value = Math.round((h / 0.3048) * 100) / 100;
+        input.step = '0.25';
+      } else {
+        input.value = h;
+        input.step = '0.1';
+      }
+    }
+    if (label) label.textContent = state.units === 'imperial' ? 'Wall height (ft)' : 'Wall height (m)';
+    if (bar) bar.textContent = 'Walls ' + fmtLen(h);
+  }
   var SNAP_DEFAULT = 0.5;
 
   // ---------------------------------------------------------------- state
@@ -1336,6 +1370,7 @@
       'Walls: ' + f.walls.length + '<br>Rooms: ' + f.rooms.length +
       '<br>Openings: ' + f.openings.length + '<br>Items: ' + f.items.length;
     $('btnDeleteFloor').disabled = state.data.floors.length <= 1;
+    updateWallHeightUI(); // item 17: floor panel input + status bar
     $('jsonPre').textContent = JSON.stringify(state.data, null, 1).slice(0, 6000);
 
     if (!state.selection.length) {
@@ -1901,6 +1936,24 @@
       if (view) view.setLowWalls(state.lowWalls);
     };
 
+    // Item 18: ceiling toggle (view bar). Default hidden; when
+    // shown, tall furniture is cut at the ceiling plane.
+    $('btnCeiling').onclick = function () {
+      var on = !(view && view.isCeilingVisible());
+      if (view) view.setCeilingVisible(on);
+      $('btnCeiling').classList.toggle('active', on);
+      Log.event('view', 'Ceiling ' + (on ? 'shown' : 'hidden'));
+    };
+
+    // Item 17: wall height input (floor panel). Metric/imperial
+    // aware; undoable; the walls (and the ceiling, item 18)
+    // rebuild immediately from the stored wallHeight.
+    $('inspWallHeight').onchange = function () {
+      var v = parseFloat($('inspWallHeight').value);
+      if (isNaN(v)) { updateWallHeightUI(); return; }
+      setWallHeight(state.units === 'imperial' ? v * 0.3048 : v);
+    };
+
     $('btnPanel').onclick = function () { setPanel(!panelVisible); };
     $('btnTheme').onclick = function () { applyTheme(!state.dark); };
     $('btnClosePanel').onclick = function () { setPanel(false); };
@@ -1981,6 +2034,15 @@
     nudgeHint: function () { var el = document.getElementById('nudgeHint'); return el ? el.textContent : ''; },
     setMode: setMode,
     getMode: function () { return state.mode; },
+    setWallHeight: setWallHeight,
+    getWallHeight: wallHeightM,
+    setCeilingVisible: function (v) { if (view) view.setCeilingVisible(v); },
+    isCeilingVisible: function () { return view ? view.isCeilingVisible() : false; },
+    getCeilingClip: function () {
+      if (!view || !view.getCeilingClipPlane) return null;
+      var p = view.getCeilingClipPlane();
+      return p ? { normal: { x: p.normal.x, y: p.normal.y, z: p.normal.z }, constant: p.constant } : null;
+    },
   };
 
   if (document.readyState === 'loading') {

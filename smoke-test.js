@@ -528,6 +528,51 @@ function waitFor(fn, timeout = 5000) {
       Math.abs(nudgeItem.x - (before.x + 0.1)) < 1e-9 && nudgeItem.y === before.y);
   }
 
+  // ---- Item 17: wall height setting (per floor, in the base file).
+  check('wall height input exists in the floor panel', !!doc.getElementById('inspWallHeight'));
+  check('default wall height is 2.6 m', Math.abs(App.getWallHeight() - 2.6) < 1e-9);
+  App.setWallHeight(1.5);
+  check('wall height is stored per floor in the base file',
+    Math.abs(App.data().floors[0].wallHeight - 1.5) < 1e-9);
+  check('status bar shows the wall height',
+    (function () {
+      const t = (doc.getElementById('wallHeightLabel') || { textContent: '' }).textContent;
+      return t.includes('Walls') && (t.includes('1.5') || t.includes("4'"));
+    })());
+  App.undo();
+  check('wall height change is undoable', Math.abs(App.getWallHeight() - 2.6) < 1e-9);
+
+  // ---- Item 18: ceiling that cuts tall objects.
+  check('ceiling toggle exists in the view bar', !!doc.getElementById('btnCeiling'));
+  check('ceiling is hidden by default', App.isCeilingVisible() === false);
+  const builtCeil = Scene.buildFloor(App.data().floors[0], {});
+  check('one ceiling plane per room',
+    !!(builtCeil.ceilings && builtCeil.ceilings.children.length === App.data().floors[0].rooms.length));
+  check('ceilings are hidden by default in the built scene',
+    !!(builtCeil.ceilings && builtCeil.ceilings.visible === false));
+  const ceilMesh = builtCeil.ceilings ? builtCeil.ceilings.children[0] : null;
+  check('ceiling sits at the wall height',
+    !!ceilMesh && Math.abs(ceilMesh.position.y - 2.6) < 1e-9);
+  // A low wall height + the ceiling shown: the clip is at 1.5 m.
+  App.setWallHeight(1.5);
+  App.setCeilingVisible(true);
+  check('ceiling shows on toggle', App.isCeilingVisible() === true);
+  const clip = App.getCeilingClip();
+  check('ceiling clip plane is set when the ceiling is shown', !!clip);
+  check('clip plane keeps y <= wall height (normal down, constant = height)',
+    !!clip && clip.normal.x === 0 && clip.normal.y === -1 && clip.normal.z === 0 &&
+    Math.abs(clip.constant - 1.5) < 1e-9);
+  // The clip follows the wall height.
+  App.setWallHeight(2.0);
+  const clip2 = App.getCeilingClip();
+  check('clip follows the wall height',
+    !!clip2 && Math.abs(clip2.constant - 2.0) < 1e-9);
+  // Hide the ceiling: the clip is cleared, tall objects poke again.
+  App.setCeilingVisible(false);
+  check('hiding the ceiling clears the clip',
+    App.getCeilingClip() === null && App.isCeilingVisible() === false);
+  App.setWallHeight(2.6); // restore the default
+
   console.log(results.join('\n'));
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
   const failed = results.filter(r => r.startsWith('FAIL')).length;

@@ -24,6 +24,8 @@
     this.view = '3d'; // '3d' | 'flat'
     this.dark = false; // dark mode for the scene (see setTheme)
     this.lowWalls = false;
+    this.ceilingVisible = false; // item 18: ceiling hidden by default
+    this.ceilingGroup = null;
     this.editMode = false;
     this.floor = null;
     this.ghostFloor = null;
@@ -331,7 +333,11 @@
     this.modelGroup = built.group;
     this.pickables = built.pickables;
     this.bounds = built.bounds;
+    this.ceilingGroup = built.ceilings || null;
     this.scene.add(this.modelGroup);
+    // The ceiling (and its clip) must survive rebuilds: re-apply
+    // the toggle and the clipping plane at the current wall height.
+    this._applyCeiling();
     // Make world matrices current now, so picking (which raycasts
     // against them) is correct immediately, not only after the next
     // render frame refreshes them.
@@ -474,6 +480,49 @@
   View.prototype.setLowWalls = function (low) {
     this.lowWalls = !!low;
     if (this.floor) this.refreshModel();
+  };
+
+  // ---------------------------------------------------------- ceiling (item 18)
+  // A ceiling plane per room at the wall height, with a clipping
+  // plane at the same height so tall furniture is cut at the
+  // ceiling instead of poking through it. Default hidden (the
+  // dollhouse view). The clip is a global renderer clipping plane:
+  // Plane(normal (0,-1,0), constant = height) keeps y <= height,
+  // because distanceToPoint = -y + height >= 0 there. Walls end
+  // at the wall height and labels sit at y=0.25, so only furniture
+  // poking above the ceiling is cut. The plane follows the wall
+  // height (item 17): it is recomputed on every rebuild.
+  View.prototype.setCeilingVisible = function (visible) {
+    this.ceilingVisible = !!visible;
+    this._applyCeiling();
+  };
+
+  View.prototype.isCeilingVisible = function () {
+    return !!this.ceilingVisible;
+  };
+
+  View.prototype._ceilingHeight = function () {
+    if (!this.floor) return 2.6;
+    return this.lowWalls ? 1.1 : (this.floor.wallHeight || 2.6);
+  };
+
+  View.prototype._applyCeiling = function () {
+    var h = this._ceilingHeight();
+    if (this.ceilingGroup) this.ceilingGroup.visible = !!this.ceilingVisible;
+    // Keep the plane on the View too, so it is testable without a
+    // WebGL renderer (jsdom has none) as well as applied to it.
+    if (this.ceilingVisible) {
+      this.ceilingClipPlane = new global.THREE.Plane(new global.THREE.Vector3(0, -1, 0), h);
+    } else {
+      this.ceilingClipPlane = null;
+    }
+    if (this.renderer) {
+      this.renderer.clippingPlanes = this.ceilingVisible ? [this.ceilingClipPlane] : [];
+    }
+  };
+
+  View.prototype.getCeilingClipPlane = function () {
+    return this.ceilingClipPlane || null;
   };
 
   /** Refresh device status dots (call after HA state changes). */

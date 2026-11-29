@@ -48,6 +48,7 @@
     GRID_COLOR = darkTheme ? 0x1e293b : 0xd9d9d4;
     LABEL_BG = darkTheme ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.88)';
     LABEL_TEXT = darkTheme ? '#e2e8f0' : '#4b5563';
+    CEILING_COLOR = darkTheme ? 0x1e293b : 0xf5f3ee;
     // The shared wall material tints the plaster texture with the
     // wall colour — re-pick it so the texture follows the theme.
     if (_wallMaterial) _wallMaterial.color.setHex(WALL_COLOR);
@@ -150,6 +151,29 @@
     mesh.position.set(0, 0.012, 0);
     mesh.receiveShadow = true;
     mesh.userData = { kind: 'room', id: room.id };
+    group.add(mesh);
+    return mesh;
+  }
+
+  /** A ceiling plane for one room, at the given height (item 18).
+   * Same polygon as the room floor (negated plan y, rotateX -90°),
+   * DoubleSide so it reads from inside the room looking up.
+   * Hidden by default; the View toggles it. */
+  var CEILING_COLOR = 0xf5f3ee;
+  function roomCeiling(group, room, height) {
+    var shape = new global.THREE.Shape();
+    room.points.forEach(function (p, i) {
+      if (i === 0) shape.moveTo(p[0], -p[1]); else shape.lineTo(p[0], -p[1]);
+    });
+    shape.closePath();
+    var geo = new global.THREE.ShapeGeometry(shape);
+    geo.rotateX(-Math.PI / 2);
+    var mesh = new global.THREE.Mesh(geo, new global.THREE.MeshStandardMaterial({
+      color: CEILING_COLOR, roughness: 0.95, side: global.THREE.DoubleSide,
+    }));
+    mesh.position.set(0, height, 0);
+    mesh.receiveShadow = true;
+    mesh.userData = { kind: 'ceiling', id: room.id };
     group.add(mesh);
     return mesh;
   }
@@ -402,6 +426,19 @@
       labels.push(label);
     });
 
+    // Ceilings (item 18): one plane per room at the wall height.
+    // They live in their own group, hidden by default (dollhouse
+    // view) — the View toggles them. The height is the same
+    // effective height as the walls, so the ceiling always sits
+    // on top of the walls as rendered (and follows the stored
+    // wallHeight from item 17, or the 1.1 m dollhouse drop).
+    var ceilings = new global.THREE.Group();
+    ceilings.visible = false;
+    floor.rooms.forEach(function (room) {
+      roomCeiling(ceilings, room, height);
+    });
+    group.add(ceilings);
+
     // Walls, cut at openings. The shared textured wall material
     // (item 13) makes them read as plaster, not flat slabs.
     floor.walls.forEach(function (wall) {
@@ -468,7 +505,7 @@
     group.add(proxies.group);
     proxies.proxies.forEach(function (p) { pickables.push(p); });
 
-    return { group: group, pickables: pickables, bounds: bounds, labels: labels };
+    return { group: group, pickables: pickables, bounds: bounds, labels: labels, ceilings: ceilings };
   }
 
   function floorBounds(floor) {
