@@ -505,8 +505,7 @@
       copies.push({ kind: entry.kind, id: copy.id });
     });
     state.selection = copies;
-    updateViewSelection();
-    saveLocal(); renderAll(); updateInspector();
+    saveLocal(); renderAll();
     toast('Pasted');
   }
 
@@ -559,8 +558,7 @@
     } else {
       f.items.forEach(function (it) { state.selection.push({ kind: 'item', id: it.id }); });
     }
-    updateViewSelection();
-    renderAll(); updateInspector();
+    renderAll();
   }
 
   // ------------------------------------------------------- arrangement (z-order)
@@ -593,7 +591,7 @@
         }
       }
     }
-    saveLocal(); renderAll(); updateInspector();
+    saveLocal(); renderAll();
   }
 
   // ------------------------------------------------------- rotate / flip
@@ -627,7 +625,7 @@
         });
       }
     });
-    saveLocal(); renderAll(); updateInspector();
+    saveLocal(); renderAll();
   }
 
   function rotateSelection() { rotateSelectionBy(90); }
@@ -655,7 +653,7 @@
         });
       }
     });
-    saveLocal(); renderAll(); updateInspector();
+    saveLocal(); renderAll();
   }
 
   /** Move the selection by (dx, dy) metres. snap=true snaps to the grid. */
@@ -1780,6 +1778,36 @@
   global.Homemaker = {
     connect: HA.connect,
     version: 1,
+  };
+
+  // Test hook for the headless smoke test: jsdom has no WebGL, so
+  // pointer picking cannot run there. The smoke test drives editing
+  // through these instead of synthetic pointer events.
+  global.HomemakerApp = {
+    data: function () { return state.data; },
+    floor: floor,
+    view: function () { return view; },
+    selection: function () { return state.selection; },
+    select: function (kind, id) { selectOnly({ kind: kind, id: id }); },
+    selectAll: selectAll,
+    copy: copySelection,
+    paste: pasteClipboard,
+    cut: cutSelection,
+    duplicate: duplicateSelection,
+    arrange: arrangeSelection,
+    rotate: rotateSelectionBy,
+    flip: flipSelection,
+    del: deleteSelection,
+    move: moveSelection,
+    undo: undo,
+    redo: redo,
+    setStyle: function (id) { applyStyle(id); },
+    getStyle: function () { return M3D ? M3D.getStyle() : 'sims'; },
+    openMenu: function (x, y, hit) { openContextMenu(x, y, hit); },
+    closeMenu: closeContextMenu,
+    menuOpen: isContextMenuOpen,
+    reload: loadData,
+    render: renderAll,
   };
 
   if (document.readyState === 'loading') {

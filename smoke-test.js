@@ -40,9 +40,24 @@ const dom = new JSDOM(html, {
     window.URL.createObjectURL = () => 'blob:fake';
     window.URL.revokeObjectURL = () => {};
     window.HTMLCanvasElement.prototype.getContext = function () { return fakeCtx(); };
-    window.fetch = (url) => {
+    window.fetch = (url, opts) => {
       if (String(url).includes('apartment.json')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(apartment)) });
+      }
+      // In-memory hub save: the app POSTs here on Save, GETs on load.
+      if (String(url).includes('api/plan')) {
+        if (opts && opts.method === 'POST') {
+          window.__savedPlan = JSON.parse(opts.body);
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, savedAt: new Date().toISOString() }) });
+        }
+        if (window.__savedPlan) {
+          return Promise.resolve({
+            ok: true,
+            headers: { get: () => new Date().toISOString() },
+            json: () => Promise.resolve(window.__savedPlan),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
       }
       return Promise.reject(new Error('fetch stub: ' + url));
     };
@@ -170,6 +185,153 @@ function waitFor(fn, timeout = 5000) {
   let threw = false;
   try { doc.getElementById('btnExport').click(); } catch (e) { threw = true; }
   check('export click does not throw', !threw);
+
+  // ---- Styles (item 2): 14 styles, all build, picker has icons, switching rebuilds.
+  const M3D = window.HomemakerModel3D;
+  const styleIds = ['sims', 'lowpoly', 'voxel', 'toon', 'clay', 'papercraft', 'pixel', 'scandi', 'retro70s', 'cyberpunk', 'zen', 'artdeco', 'cottagecore', 'lego'];
+  check('14 styles in the registry', M3D.styleList().length === 14);
+  check('style ids match the brief', styleIds.every((id) => M3D.styleList().some((s) => s.id === id)));
+  let styleBuildFail = 0;
+  M3D.styleList().forEach((st) => {
+    demo.floors[0].items.forEach((it) => {
+      try {
+        const g = M3D.buildItemModel(it.type, it.w, it.h, '#888888', st.id);
+        if (!g.children.length) styleBuildFail++;
+      } catch (e) { styleBuildFail++; }
+    });
+  });
+  check('all 14 styles build every item without errors', styleBuildFail === 0);
+  check('picker lists all 14 styles', doc.querySelectorAll('#styleList .style-option').length === 14);
+  check('picker options have thumbnail icons', [...doc.querySelectorAll('#styleList .style-option img')].every((img) => img.getAttribute('src').includes('assets/styles/')));
+  const voxelBtn = [...doc.querySelectorAll('#styleList .style-option')].find((b) => b.dataset.style === 'voxel');
+  voxelBtn.click();
+  check('switching style updates the picker button', doc.getElementById('styleName').textContent === 'Voxel');
+  check('style choice persisted', window.localStorage.getItem('homemaker-style-v1') === 'voxel');
+  check('scene rebuilds in the new style', window.HomemakerApp.getStyle() === 'voxel');
+  const simsBtn = [...doc.querySelectorAll('#styleList .style-option')].find((b) => b.dataset.style === 'sims');
+  simsBtn.click();
+  check('switching back to sims', window.HomemakerApp.getStyle() === 'sims');
+
+  // ---- Height (item 8): inspector field, and the 3D model follows it.
+  const App = window.HomemakerApp;
+  const fl0 = App.data().floors[0];
+  const fridge = fl0.items.find((it) => it.type === 'fridge');
+  App.select('item', fridge.id);
+  check('inspector shows a Height field', doc.getElementById('inspBody').textContent.includes('Height (m)'));
+  const measureHeight = (item, h) => {
+    const copy = JSON.parse(JSON.stringify(demo.floors[0]));
+    const it = copy.items.find((x) => x.id === item.id);
+    it.height = h;
+    const built = Scene.buildFloor(copy, {});
+    const holder = built.pickables.find((p) => p.userData.kind === 'item' && p.userData.id === item.id);
+    const bb = new window.THREE.Box3().setFromObject(holder);
+    return bb.max.y - bb.min.y;
+  };
+  check('fridge at its default height measures ~1.9 m', Math.abs(measureHeight(fridge, 1.9) - 1.9) < 0.05);
+  check('a taller fridge is actually taller in 3D', Math.abs(measureHeight(fridge, 2.2) - 2.2) < 0.05);
+  check('a low table stays low', Math.abs(measureHeight(fl0.items.find((it) => it.type === 'table'), 0.4) - 0.4) < 0.05);
+
+  // ---- Doors and windows selectable (item 6): the opening hit proxy
+  // sits above the wall proxy, so the opening wins the raycast.
+  const built0 = Scene.buildFloor(demo.floors[0], {});
+  // The proxies are the INVISIBLE hit zones (transparent, opacity 0);
+  // the visible wall segments are tall boxes and must not be mistaken
+  // for the wall proxy.
+  let openY = null, wallY = null;
+  built0.group.traverse((o) => {
+    if (o.isMesh && o.userData && o.material && o.material.transparent && o.material.opacity === 0) {
+      if (o.userData.kind === 'opening' && openY === null) openY = o.position.y;
+      if (o.userData.kind === 'wall' && wallY === null) wallY = o.position.y;
+    }
+  });
+  check('opening hit proxy exists', openY !== null);
+  check('opening proxy sits above the wall proxy', openY !== null && wallY !== null && openY > wallY);
+  // Dragging a door slides it along its wall (it stays on the wall).
+  const door = fl0.openings.find((o) => o.type === 'door');
+  const doorBefore = { x: door.x, y: door.y };
+  App.select('opening', door.id);
+  App.move(0.5, 0);
+  const G = window.HomemakerGeom;
+  check('door moved along its wall', Math.abs(door.x - doorBefore.x) > 0.01 || Math.abs(door.y - doorBefore.y) > 0.01);
+  check('door is still on its wall after the move', !!G.findWallForOpening(door, fl0.walls));
+  door.x = doorBefore.x; door.y = doorBefore.y; // restore (move() takes no snapshot)
+
+  // ---- Context menu (item 4): opens on an object, lists the actions.
+  App.select('item', fl0.items[0].id);
+  App.openMenu(100, 100, { kind: 'item', id: fl0.items[0].id });
+  check('context menu opens', App.menuOpen());
+  const menuText = doc.getElementById('ctxMenu').textContent;
+  ['Cut', 'Copy', 'Paste', 'Duplicate', 'Delete', 'Rotate 90°', 'Flip horizontal', 'Bring to front', 'Send to back', 'Properties']
+    .forEach((label) => check('context menu has ' + label, menuText.includes(label)));
+  App.closeMenu();
+  check('context menu closes', !App.menuOpen());
+  App.openMenu(100, 100, null);
+  check('empty-space menu opens', App.menuOpen());
+  check('empty-space menu has Paste and Select all',
+    doc.getElementById('ctxMenu').textContent.includes('Paste') &&
+    doc.getElementById('ctxMenu').textContent.includes('Select all'));
+  App.closeMenu();
+
+  // ---- Copy / paste / cut / duplicate / arrange (items 3, 5)
+  // NOTE: undo/redo replace state.data, so re-read the floor (and the
+  // item) from App.data() after every step — never hold a stale ref.
+  const cur = () => App.data().floors[0];
+  const itemCount0 = cur().items.length;
+  const firstItem = cur().items[0];
+  App.select('item', firstItem.id);
+  App.copy();
+  App.paste();
+  check('paste adds a copy with a new id', cur().items.length === itemCount0 + 1 && cur().items[cur().items.length - 1].id !== firstItem.id);
+  check('pasted copy is selected', App.selection().length === 1 && App.selection()[0].id === cur().items[cur().items.length - 1].id);
+  check('pasted copy is offset +0.2 m', Math.abs(cur().items[cur().items.length - 1].x - (firstItem.x + 0.2)) < 1e-6);
+  App.undo();
+  check('undo removes the paste', cur().items.length === itemCount0);
+  App.redo();
+  check('redo restores the paste', cur().items.length === itemCount0 + 1);
+  App.undo();
+  App.select('item', cur().items[0].id);
+  App.cut();
+  check('cut removes the item', cur().items.length === itemCount0 - 1);
+  App.paste();
+  check('paste after cut restores it (new id)', cur().items.length === itemCount0);
+  const dupTarget = cur().items[0];
+  App.select('item', dupTarget.id);
+  App.duplicate();
+  check('duplicate adds one', cur().items.length === itemCount0 + 1);
+  const arrItem = cur().items[0];
+  App.select('item', arrItem.id);
+  App.arrange('front');
+  check('bring to front moves the item to the end', cur().items[cur().items.length - 1].id === arrItem.id);
+  App.arrange('back');
+  check('send to back moves the item to the start', cur().items[0].id === arrItem.id);
+
+  // ---- Save to the hub (item 7): POST, status bar, reload from the hub.
+  doc.getElementById('btnSave').click();
+  await waitFor(() => doc.getElementById('saveStatus').textContent.includes('Saved to the hub'));
+  check('save status shows "Saved to the hub"', doc.getElementById('saveStatus').textContent.includes('Saved to the hub'));
+  check('plan was POSTed to the hub stub', !!window.__savedPlan && window.__savedPlan.name === App.data().name);
+  // The saved plan loads back from the hub on reload.
+  const src = await App.reload();
+  check('reload loads the saved plan from the hub', src === 'hub');
+  App.render();
+
+  // ---- 3D pan (item 9): the camera target survives a rebuild, and
+  // pan3D moves it. (No WebGL in jsdom, so this drives the View directly.)
+  const view = App.view();
+  view.setData(JSON.parse(JSON.stringify(demo.floors[0])), null);
+  const targetBefore = { x: view.orbit.target.x, z: view.orbit.target.z };
+  view.pan3D(100, 0);
+  const targetPanned = { x: view.orbit.target.x, z: view.orbit.target.z };
+  check('pan3D moves the camera target', Math.abs(targetPanned.x - targetBefore.x) > 0.01 || Math.abs(targetPanned.z - targetBefore.z) > 0.01);
+  view.setData(JSON.parse(JSON.stringify(demo.floors[0])), null);
+  check('camera target survives a rebuild (pan is not reset)',
+    Math.abs(view.orbit.target.x - targetPanned.x) < 1e-9 && Math.abs(view.orbit.target.z - targetPanned.z) < 1e-9);
+  view.frame3D();
+  check('frame3D re-centres the camera',
+    Math.abs(view.orbit.target.x - targetBefore.x) < 1e-9 && Math.abs(view.orbit.target.z - targetBefore.z) < 1e-9);
+  view.setPanMode(true);
+  check('Pan tool mode is set on the View', view.panMode === true);
+  view.setPanMode(false);
 
   console.log(results.join('\n'));
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
