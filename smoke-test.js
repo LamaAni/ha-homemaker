@@ -478,6 +478,56 @@ function waitFor(fn, timeout = 5000) {
     wallMats.every((m) => m === wallMats[0]));
   check('wall material is a standard material', wallMats.every((m) => m.isMeshStandardMaterial));
 
+  // ---- Item 15: zoom-dependent nudge step (5 screen px in metres).
+  check('nudge step is a function', typeof App.nudgeStep === 'function');
+  App.setFlatZoom(50);
+  check('nudge step is 10 cm at zoom 50 (5px)', Math.abs(App.nudgeStep() - 0.1) < 1e-9);
+  App.setFlatZoom(100);
+  check('nudge step halves when zoom doubles (5 cm at zoom 100)', Math.abs(App.nudgeStep() - 0.05) < 1e-9);
+  App.setFlatZoom(25);
+  check('nudge step doubles when zoom halves (20 cm at zoom 25)', Math.abs(App.nudgeStep() - 0.2) < 1e-9);
+  App.setFlatZoom(8);
+  check('nudge step is clamped to 50 cm at very low zoom', Math.abs(App.nudgeStep() - 0.5) < 1e-9);
+  App.setFlatZoom(200);
+  check('nudge step is 2.5 cm at very high zoom (above the 1 cm floor)', Math.abs(App.nudgeStep() - 0.025) < 1e-9);
+  App.setFlatZoom(50);
+  App.render();
+  check('status bar shows the current zoom-dependent step',
+    App.nudgeHint().includes('10 cm') || App.nudgeHint().includes('3.9'));
+
+  // ---- Item 16: angle input keeps focus; arrow keys do not move
+  // the selection while an inspector input is focused.
+  // (Re-read from App.data(): undo/redo replace state.data, and the
+  // original demo object is stale after the cut/paste tests.)
+  const nudgeItem = App.data().floors[0].items[0];
+  App.setMode('edit');
+  App.select('item', nudgeItem.id);
+  App.render();
+  const angleInput = doc.querySelector('input[data-f="Angle (°)"]');
+  check('angle input exists in the inspector', !!angleInput);
+  if (angleInput) {
+    angleInput.focus();
+    check('angle input is focused', doc.activeElement === angleInput);
+    App.render(); // the inspector rebuild that used to destroy focus
+    const angleInput2 = doc.querySelector('input[data-f="Angle (°)"]');
+    check('angle input keeps focus across the inspector rebuild',
+      !!angleInput2 && doc.activeElement === angleInput2);
+    // Arrow keys while the input is focused must NOT move the item.
+    const before = { x: nudgeItem.x, y: nudgeItem.y };
+    const kd = new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true });
+    doc.dispatchEvent(kd);
+    check('arrow key does not move the item while the angle input is focused',
+      nudgeItem.x === before.x && nudgeItem.y === before.y);
+    // Blur the input (click empty canvas) — arrow keys move again.
+    angleInput2.blur();
+    doc.body.focus();
+    App.setFlatZoom(50);
+    const kd2 = new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    doc.dispatchEvent(kd2);
+    check('arrow key moves the item once no input is focused',
+      Math.abs(nudgeItem.x - (before.x + 0.1)) < 1e-9 && nudgeItem.y === before.y);
+  }
+
   console.log(results.join('\n'));
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
   const failed = results.filter(r => r.startsWith('FAIL')).length;

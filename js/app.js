@@ -31,7 +31,24 @@
   var LS_KEY = 'homemaker-base-v1';
   var LS_META_KEY = 'homemaker-base-v1-meta';
   var STYLE_KEY = 'homemaker-style-v1';
-  var NUDGE = 0.05; // arrow-key nudge, metres — never snaps to grid
+  // Item 15: the arrow-key nudge step is zoom-dependent — a fixed
+  // number of screen pixels (5) converted to metres at the current
+  // flat-view zoom, so the step feels the same on screen at any
+  // zoom. Clamped to 1 cm..50 cm so it never becomes invisible or
+  // huge. Arrow keys never snap to grid.
+  function nudgeStep() {
+    var pxPerM = (view && view.flat && view.flat.pxPerM) || 50;
+    return Math.max(0.01, Math.min(0.5, 5 / pxPerM));
+  }
+
+  // The nudge step in a friendly unit: cm (metric) or inches
+  // (imperial) — the step is small, so metres read badly.
+  function fmtNudge(m) {
+    if (state.units === 'imperial') {
+      return (Math.round((m / 0.0254) * 10) / 10) + '″';
+    }
+    return Math.round(m * 100) + ' cm';
+  }
   var SNAP_DEFAULT = 0.5;
 
   // ---------------------------------------------------------------- state
@@ -1279,7 +1296,38 @@
 
   // ------------------------------------------------------------ inspector
 
+  // Item 16: keep the inspector input focused across rebuilds.
+  // renderInspector rebuilds the DOM (innerHTML), which destroys
+  // the focused input — so an angle change via the spinner would
+  // drop focus and the next arrow key would move the object
+  // instead of changing the angle. Capture the focused field
+  // (by id or data-f label) and cursor, rebuild, then restore it.
   function renderInspector() {
+    var body = $('inspBody');
+    var ae = document.activeElement;
+    var focusKey = null, selStart = null, selEnd = null;
+    if (ae && body && body.contains(ae)) {
+      focusKey = ae.id || ae.getAttribute('data-f');
+      try {
+        if (ae.selectionStart != null) { selStart = ae.selectionStart; selEnd = ae.selectionEnd; }
+      } catch (e) { /* number inputs have no text selection */ }
+    }
+    renderInspectorInner();
+    if (focusKey && body) {
+      var els = body.querySelectorAll('input, select, textarea');
+      for (var i = 0; i < els.length; i++) {
+        if (els[i].id === focusKey || els[i].getAttribute('data-f') === focusKey) {
+          els[i].focus();
+          if (selStart != null && els[i].setSelectionRange) {
+            try { els[i].setSelectionRange(selStart, selEnd); } catch (e) { /* number inputs */ }
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  function renderInspectorInner() {
     var body = $('inspBody');
     var f = floor();
     // Floor section (with Delete floor) shows only when nothing is selected.
@@ -1648,7 +1696,7 @@
       h = 'Select — click to select, drag to move, Shift-click or drag a box to select several. Hold Alt + drag to pan.';
     }
     $('hint').textContent = h;
-    $('nudgeHint').textContent = '←↑↓→ nudge ' + (state.units === 'metric' ? '5 cm' : '2″') + ' · no snap';
+    $('nudgeHint').textContent = '←↑↓→ nudge ' + fmtNudge(nudgeStep()) + ' · no snap';
   }
 
   function updateCursorPos(plan) {
@@ -1662,6 +1710,14 @@
     document.addEventListener('keydown', function (e) {
       var tag = (e.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+      // Item 16: also guard on the actually-focused element. When an
+      // inspector input has focus, arrow keys belong to that input
+      // (changing its value) — they must never move the selection.
+      var ae = document.activeElement;
+      if (ae) {
+        var aTag = (ae.tagName || '').toLowerCase();
+        if (aTag === 'input' || aTag === 'select' || aTag === 'textarea' || ae.isContentEditable) return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo(); else undo();
@@ -1704,7 +1760,7 @@
         rotateSelection();
         return;
       }
-      var step = NUDGE;
+      var step = nudgeStep();
       var dx = 0, dy = 0;
       if (e.key === 'ArrowLeft') dx = -step;
       else if (e.key === 'ArrowRight') dx = step;
@@ -1919,6 +1975,12 @@
     log: function () { return Log.entries(); },
     logEvent: function (name, msg) { Log.event(name, msg); },
     logFlush: function () { return Log.flush(); },
+    nudgeStep: nudgeStep,
+    setFlatZoom: function (px) { if (view) view.flat.pxPerM = px; },
+    getFlatZoom: function () { return view ? view.flat.pxPerM : 50; },
+    nudgeHint: function () { var el = document.getElementById('nudgeHint'); return el ? el.textContent : ''; },
+    setMode: setMode,
+    getMode: function () { return state.mode; },
   };
 
   if (document.readyState === 'loading') {
