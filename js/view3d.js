@@ -165,9 +165,17 @@
       if (pointers.size === 1) {
         downX = e.clientX; downY = e.clientY; downButton = e.button;
         lastMid = null; lastDist = 0;
+        // A pan gesture starts (right/middle button, or the Pan tool):
+        // log it once per gesture, not per move, so the log stays readable.
+        if (e.button === 2 || e.button === 1 || self.panMode) {
+          var L = global.HomemakerLog;
+          if (L) L.event('pan3d', '3D pan started');
+        }
       } else if (pointers.size === 2) {
         var s = twoFingerState();
         lastMid = s.mid; lastDist = s.dist;
+        var L2 = global.HomemakerLog;
+        if (L2) L2.event('pan3d', '3D pan started (two-finger)');
       }
       el.setPointerCapture(e.pointerId);
     });

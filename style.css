@@ -270,6 +270,14 @@ button:disabled { cursor: default; opacity: 0.45; }
   border: 1px solid var(--border); border-radius: 8px; padding: 8px;
   overflow: auto; max-height: 300px; white-space: pre-wrap; word-break: break-all;
 }
+/* Debug log (item 12): recent log lines, newest first. */
+.log-lines {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 10px; line-height: 1.5; color: var(--muted);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px; max-height: 180px; overflow-y: auto;
+  white-space: pre-wrap; word-break: break-word;
+}
 .empty-note { font-size: 13px; color: var(--muted); line-height: 1.5; }
 
 /* Status bar */

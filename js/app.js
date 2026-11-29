@@ -19,6 +19,14 @@
   var HA = global.HomemakerHA;
   var Scene = global.HomemakerScene;
   var M3D = global.HomemakerModel3D;
+  // The client logger (js/logger.js). If it failed to load, a no-op
+  // stand-in keeps the app working — logging must never break editing.
+  var Log = global.HomemakerLog || {
+    info: function () {}, warn: function () {}, error: function () {},
+    event: function () {}, setContext: function () {},
+    entries: function () { return []; }, flush: function () { return Promise.resolve(false); },
+    download: function () { return false; }, copy: function () { return Promise.resolve(false); },
+  };
 
   var LS_KEY = 'homemaker-base-v1';
   var LS_META_KEY = 'homemaker-base-v1-meta';
@@ -252,6 +260,7 @@
     var current = M3D.setStyle(id);
     try { localStorage.setItem(STYLE_KEY, current); } catch (e) {}
     updateStyleButton(current);
+    Log.event('style', 'style switched to ' + current);
     renderAll();
   }
 
@@ -267,6 +276,7 @@
     var btn = $('btnTheme');
     if (btn) btn.textContent = d ? '☀️ Light' : '🌙 Dark';
     try { localStorage.setItem(THEME_KEY, d ? 'dark' : 'light'); } catch (e) {}
+    Log.event('theme', 'theme -> ' + (d ? 'dark' : 'light'));
     if (view && view.setTheme) view.setTheme(d);
   }
 
@@ -337,6 +347,7 @@
   /** Save the plan to the hub (server-side) and to this browser. */
   function saveToHub() {
     setSaveStatus('Saving to the hub…');
+    Log.event('save', 'save to hub started');
     return fetch(HUB_API, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -352,11 +363,13 @@
         var label = 'Saved to the hub · ' + when.toTimeString().slice(0, 5);
         setSaveStatus(label);
         toast(label);
+        Log.event('save', 'saved to the hub');
       })
       .catch(function (e) {
         saveLocal();
         setSaveStatus('Save to the hub failed — kept in this browser');
         toast('Could not save to the hub (' + e.message + '). Your plan is still saved in this browser.', 5000);
+        Log.error('save to hub failed: ' + e.message, 'save');
       });
   }
 
@@ -413,10 +426,16 @@
   }
 
   /** Apply the current mode to the view: which camera, edit overlays, ghost. */
+  var lastLoggedView = null; // log a view switch only when it changes
   function applyViewMode() {
     if (!view) return;
     var want3d = state.mode === 'view' && state.view3dOn && view.available;
-    view.setView(want3d ? '3d' : 'flat');
+    var v = want3d ? '3d' : 'flat';
+    if (v !== lastLoggedView) {
+      lastLoggedView = v;
+      Log.event('view', 'view -> ' + v);
+    }
+    view.setView(v);
     view.setEditMode(state.mode === 'edit');
     view.setPanMode(state.tool === 'pan');
     view.setGhostFloor(currentGhost());
@@ -1411,6 +1430,27 @@
     });
   }
 
+  // ------------------------------------------------------- debug log
+
+  /** Render the recent log lines in the inspector's Debug log section
+   * (newest first). Called on every render and on a short interval,
+   * so new entries appear while the app runs. */
+  function renderLog() {
+    var el = $('logLines');
+    if (!el) return;
+    var entries = Log.entries();
+    if (!entries.length) {
+      el.textContent = 'No log entries yet.';
+      return;
+    }
+    var lines = entries.slice(-20).reverse().map(function (e) {
+      var t = (e.ts || '').slice(11, 19);
+      var name = e.name ? ' [' + e.name + ']' : '';
+      return t + ' ' + e.level.toUpperCase() + name + ' ' + e.message;
+    });
+    el.textContent = lines.join('\n');
+  }
+
   // ------------------------------------------------------- rail & float panel
 
   var ICONS = {
@@ -1682,6 +1722,7 @@
     renderFloorTabs();
     renderRail();
     renderInspector();
+    renderLog();
     updateHint();
     updateUndoButtons();
     if (view) {
@@ -1724,6 +1765,27 @@
     bindKeyboard();
     initStylePicker(); // sets the saved style before the first scene build
     initTheme(); // restores the saved theme (light by default)
+
+    // The logger's context: every entry carries the current style,
+    // view, mode and floor, so a log line is debuggable on its own.
+    Log.setContext(function () {
+      var f = null;
+      try { f = state.data ? state.data.floors[state.floorIndex] : null; } catch (e) {}
+      return {
+        style: M3D ? M3D.getStyle() : 'sims',
+        view: view ? view.view : 'flat',
+        mode: state.mode,
+        floor: f ? f.name : '',
+      };
+    });
+    // Refresh the Debug log section while the app runs.
+    setInterval(renderLog, 2000);
+    $('btnCopyLog').onclick = function () {
+      Log.copy().then(function (ok) { toast(ok ? 'Log copied' : 'Could not copy the log'); });
+    };
+    $('btnDownloadLog').onclick = function () {
+      toast(Log.download() ? 'Log downloaded' : 'Could not download the log');
+    };
 
     $('modeView').onclick = function () { setMode('view'); };
     $('modeEdit').onclick = function () { setMode('edit'); };
@@ -1812,6 +1874,7 @@
       fitView();
       setMode('view'); // View is the default.
       renderAll();
+      Log.event('load', 'loaded from ' + source);
       if (source === 'hub') { toast('Loaded your saved plan from the hub'); setSaveStatus('Saved to the hub'); }
       else if (source === 'local') toast('Loaded your saved plan from this browser');
     });
@@ -1853,6 +1916,9 @@
     menuOpen: isContextMenuOpen,
     reload: loadData,
     render: renderAll,
+    log: function () { return Log.entries(); },
+    logEvent: function (name, msg) { Log.event(name, msg); },
+    logFlush: function () { return Log.flush(); },
   };
 
   if (document.readyState === 'loading') {

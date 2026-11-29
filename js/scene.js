@@ -48,6 +48,79 @@
     GRID_COLOR = darkTheme ? 0x1e293b : 0xd9d9d4;
     LABEL_BG = darkTheme ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.88)';
     LABEL_TEXT = darkTheme ? '#e2e8f0' : '#4b5563';
+    // The shared wall material tints the plaster texture with the
+    // wall colour — re-pick it so the texture follows the theme.
+    if (_wallMaterial) _wallMaterial.color.setHex(WALL_COLOR);
+  }
+
+  // ------------------------------------------------- wall texture (item 13)
+  // A subtle procedural plaster grain for the walls, so they read as
+  // a real surface instead of a flat slab. One shared texture and one
+  // shared material, reused for every wall (no per-wall images).
+  // The texture is a light neutral grain; the wall colour tints it,
+  // so the same texture works in light and dark mode (the material
+  // colour is re-picked in setTheme).
+  var _wallTexture = null;
+  var _wallMaterial = null;
+
+  function makeWallTexture() {
+    if (_wallTexture) return _wallTexture;
+    var tex = null;
+    try {
+      if (typeof document === 'undefined') return null;
+      var c = document.createElement('canvas');
+      c.width = 256; c.height = 256;
+      var ctx = c.getContext('2d');
+      if (!ctx) return null;
+      // Light base so the wall colour shows through.
+      ctx.fillStyle = '#f2f1ee';
+      ctx.fillRect(0, 0, 256, 256);
+      // Fine grain: thousands of 1px speckles, barely darker/lighter.
+      var i;
+      for (i = 0; i < 3200; i++) {
+        var v = Math.random();
+        ctx.fillStyle = v < 0.5
+          ? 'rgba(120,118,110,' + (0.03 + Math.random() * 0.05).toFixed(3) + ')'
+          : 'rgba(255,255,255,' + (0.04 + Math.random() * 0.06).toFixed(3) + ')';
+        ctx.fillRect(Math.floor(Math.random() * 256), Math.floor(Math.random() * 256), 1, 1);
+      }
+      // Medium grain: a few hundred 2–4px specks, even fainter.
+      for (i = 0; i < 700; i++) {
+        var s = 2 + Math.floor(Math.random() * 3);
+        ctx.fillStyle = Math.random() < 0.5
+          ? 'rgba(120,118,110,' + (0.02 + Math.random() * 0.03).toFixed(3) + ')'
+          : 'rgba(255,255,255,' + (0.02 + Math.random() * 0.04).toFixed(3) + ')';
+        ctx.fillRect(Math.floor(Math.random() * 256), Math.floor(Math.random() * 256), s, s);
+      }
+      tex = new global.THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = global.THREE.RepeatWrapping;
+      tex.repeat.set(2, 1);
+    } catch (e) { return null; }
+    _wallTexture = tex;
+    return tex;
+  }
+
+  /** The shared wall material: the plaster texture tinted by the
+   * current wall colour. Falls back to a plain material when there
+   * is no canvas (headless test). */
+  function getWallMaterial() {
+    if (_wallMaterial) return _wallMaterial;
+    var tex = makeWallTexture();
+    var opts = { color: WALL_COLOR, roughness: 0.95, metalness: 0.02 };
+    if (tex) opts.map = tex;
+    _wallMaterial = new global.THREE.MeshStandardMaterial(opts);
+    return _wallMaterial;
+  }
+
+  /** A wall box using the shared textured material (same geometry
+   * and shadows as box(), one material for all walls). */
+  function wallBox(group, cx, cy, cz, sx, sy, sz) {
+    var m = new global.THREE.Mesh(new global.THREE.BoxGeometry(sx, sy, sz), getWallMaterial());
+    m.position.set(cx, cy, cz);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    group.add(m);
+    return m;
   }
 
   function box(group, color, cx, cy, cz, sx, sy, sz, opts) {
@@ -329,13 +402,14 @@
       labels.push(label);
     });
 
-    // Walls, cut at openings.
+    // Walls, cut at openings. The shared textured wall material
+    // (item 13) makes them read as plaster, not flat slabs.
     floor.walls.forEach(function (wall) {
       var segs = G.splitWallAtOpenings(wall, floor.openings);
       segs.forEach(function (s) {
         var len = G.dist(s.x1, s.y1, s.x2, s.y2);
         var ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
-        var m = box(group, WALL_COLOR,
+        var m = wallBox(group,
           (s.x1 + s.x2) / 2, height / 2, (s.y1 + s.y2) / 2,
           len, height, wall.thickness);
         m.rotation.y = -ang; // box x-axis along the wall
@@ -361,14 +435,14 @@
         pane.userData = { kind: 'opening', id: o.id };
         group.add(pane);
         pickables.push(pane);
-        var sill = box(group, WALL_COLOR, cx, 0.42, cz, o.length + 0.1, 0.08, 0.2);
+        var sill = wallBox(group, cx, 0.42, cz, o.length + 0.1, 0.08, 0.2);
         sill.rotation.y = -ang;
-        var head = box(group, WALL_COLOR, cx, 1.95, cz, o.length + 0.1, 0.08, 0.2);
+        var head = wallBox(group, cx, 1.95, cz, o.length + 0.1, 0.08, 0.2);
         head.rotation.y = -ang;
       } else {
         // Door frame posts (no slab — see-through passage).
         [[e.x1, e.y1], [e.x2, e.y2]].forEach(function (p) {
-          var post = box(group, WALL_COLOR, p[0], height / 2, p[1], 0.08, height, 0.08);
+          var post = wallBox(group, p[0], height / 2, p[1], 0.08, height, 0.08);
           post.userData = { kind: 'opening', id: o.id };
           pickables.push(post);
         });

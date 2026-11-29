@@ -59,6 +59,15 @@ const dom = new JSDOM(html, {
         }
         return Promise.resolve({ ok: false, status: 404 });
       }
+      // In-memory hub log: the app POSTs log entries here.
+      if (String(url).includes('api/log')) {
+        if (opts && opts.method === 'POST') {
+          const body = JSON.parse(opts.body);
+          window.__logEntries = (window.__logEntries || []).concat(body.entries || []);
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, appended: (body.entries || []).length }) });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      }
       return Promise.reject(new Error('fetch stub: ' + url));
     };
     // WebGL is unavailable in jsdom — the app must fall back to 2D.
@@ -425,6 +434,49 @@ function waitFor(fn, timeout = 5000) {
   simsB.click();
   const simsC = countItemMeshes(view);
   check('Sims renders its furniture model', App.getStyle() === 'sims' && simsC.holders === itemCount && simsC.meshes >= itemCount * 3 && simsC.zeroSize === 0);
+
+  // ---- Logger (item 12): captures errors/events, flushes to the hub,
+  // shows recent lines in the inspector, copy/download affordances.
+  const Log = window.HomemakerLog;
+  check('logger module exists', !!Log && typeof Log.event === 'function' && typeof Log.error === 'function' && typeof Log.flush === 'function');
+  check('debug log section is in the inspector', !!doc.getElementById('logLines') && !!doc.getElementById('btnCopyLog') && !!doc.getElementById('btnDownloadLog'));
+  App.logEvent('test', 'smoke test log entry');
+  Log.error('smoke test error entry', 'test');
+  check('logger buffers entries', App.log().length >= 2);
+  const lastEntries = App.log().slice(-2);
+  check('log entries carry context (style/view/mode/floor)',
+    lastEntries.every((e) => e.context && typeof e.context.style === 'string' && typeof e.context.view === 'string'));
+  check('log entries carry a level and message',
+    lastEntries.every((e) => ['info', 'warn', 'error'].includes(e.level) && typeof e.message === 'string' && e.message.length > 0));
+  await App.logFlush();
+  check('logger flush POSTs entries to the hub log endpoint',
+    Array.isArray(window.__logEntries) && window.__logEntries.length >= 2);
+  check('flushed entries reach the hub stub with their level',
+    (window.__logEntries || []).some((e) => e.level === 'error' && e.message.includes('smoke test error entry')));
+  App.render();
+  check('debug log lines render in the inspector',
+    doc.getElementById('logLines').textContent.includes('smoke test log entry'));
+  let copyThrew = false;
+  try { doc.getElementById('btnCopyLog').click(); } catch (e) { copyThrew = true; }
+  check('copy log button does not throw', !copyThrew);
+  let dlThrew = false;
+  try { doc.getElementById('btnDownloadLog').click(); } catch (e) { dlThrew = true; }
+  check('download log button does not throw', !dlThrew);
+
+  // ---- Wall texture (item 13): walls use a shared textured material.
+  // (Exclude the invisible hit-proxy zones: they also carry kind
+  // 'wall' but are transparent MeshBasicMaterials, not the wall surface.)
+  const builtTex = Scene.buildFloor(demo.floors[0], {});
+  let wallMats = [];
+  builtTex.group.traverse((o) => {
+    if (o.isMesh && o.userData && o.userData.kind === 'wall' && o.material &&
+        !(o.material.transparent && o.material.opacity === 0)) wallMats.push(o.material);
+  });
+  check('walls exist in the built scene', wallMats.length > 0);
+  check('wall material has a texture map (plaster grain)', wallMats.every((m) => !!m.map));
+  check('all walls share one material (cheap, one texture)',
+    wallMats.every((m) => m === wallMats[0]));
+  check('wall material is a standard material', wallMats.every((m) => m.isMeshStandardMaterial));
 
   console.log(results.join('\n'));
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');
