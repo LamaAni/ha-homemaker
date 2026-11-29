@@ -72,6 +72,8 @@
 
     // Orbit state (3D view): spherical coordinates around a target.
     this.orbit = { theta: -0.7, phi: 0.95, radius: 22, target: null };
+    // When true (the app's Pan tool), a left-drag pans instead of orbiting.
+    this.panMode = false;
     // Flat view state: plan centre (metres) + pixels per metre.
     this.flat = { cx: 5, cz: 3.5, pxPerM: 50 };
 
@@ -100,49 +102,117 @@
   // ------------------------------------------------------------ controls
   // The orbit handlers only act in the 3D view; in the flat view the
   // app owns the pointer (editing), so these return immediately.
+  // Mouse: left-drag orbits (or pans when the Pan tool is on),
+  // right/middle-drag pans, wheel zooms. Touch: one finger orbits,
+  // two-finger drag pans, pinch zooms. A click (no real drag) picks.
+
+  /** Pan the 3D camera target by a screen drag (dx, dy in pixels). */
+  View.prototype.pan3D = function (dx, dy) {
+    if (!this.orbit.target) return;
+    var s = this.orbit.radius * 0.0016;
+    var right = { x: Math.cos(this.orbit.theta), z: -Math.sin(this.orbit.theta) };
+    var fwd = { x: Math.sin(this.orbit.theta), z: Math.cos(this.orbit.theta) };
+    this.orbit.target.x -= dx * s * right.x;
+    this.orbit.target.z -= dx * s * right.z;
+    this.orbit.target.x += dy * s * fwd.x;
+    this.orbit.target.z += dy * s * fwd.z;
+  };
+
+  /** Orbit the 3D camera by a screen drag (dx, dy in pixels). */
+  View.prototype.orbit3D = function (dx, dy) {
+    this.orbit.theta -= dx * 0.006;
+    this.orbit.phi = Math.max(0.15, Math.min(1.5, this.orbit.phi - dy * 0.005));
+  };
+
+  /** Frame the 3D camera on the plan (target = plan centre, radius to fit). */
+  View.prototype.frame3D = function () {
+    if (!this.bounds) return;
+    var cx = (this.bounds.minX + this.bounds.maxX) / 2;
+    var cz = (this.bounds.minY + this.bounds.maxY) / 2;
+    this.orbit.target = new global.THREE.Vector3(cx, 0, cz);
+    var span = Math.max(this.bounds.maxX - this.bounds.minX, this.bounds.maxY - this.bounds.minY);
+    this.orbit.radius = Math.max(10, span * 1.35);
+  };
+
+  /** Whether a left-drag in the 3D view pans (Pan tool) or orbits. */
+  View.prototype.setPanMode = function (pan) {
+    this.panMode = !!pan;
+  };
 
   View.prototype._bindControls = function () {
     var self = this;
     if (!this.renderer) return;
     var el = this.renderer.domElement;
-    var dragging = false, panning = false, lastX = 0, lastY = 0, downX = 0, downY = 0;
+    // Active pointers: pointerId -> {x, y, button}. Mouse has one;
+    // touch can have two (pan + pinch).
+    var pointers = new Map();
+    var downX = 0, downY = 0, downButton = 0;
+    var lastMid = null, lastDist = 0;
+
+    function twoFingerState() {
+      var pts = Array.from(pointers.values());
+      if (pts.length < 2) return null;
+      return {
+        mid: { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 },
+        dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
+      };
+    }
 
     el.addEventListener('pointerdown', function (e) {
       if (self.view !== '3d') return;
-      dragging = true;
-      panning = e.button === 2 || e.button === 1;
-      lastX = e.clientX; lastY = e.clientY;
-      downX = e.clientX; downY = e.clientY;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button });
+      if (pointers.size === 1) {
+        downX = e.clientX; downY = e.clientY; downButton = e.button;
+        lastMid = null; lastDist = 0;
+      } else if (pointers.size === 2) {
+        var s = twoFingerState();
+        lastMid = s.mid; lastDist = s.dist;
+      }
       el.setPointerCapture(e.pointerId);
     });
     el.addEventListener('pointermove', function (e) {
-      if (self.view !== '3d' || !dragging) return;
-      var dx = e.clientX - lastX, dy = e.clientY - lastY;
-      lastX = e.clientX; lastY = e.clientY;
-      if (panning) {
-        var s = self.orbit.radius * 0.0016;
-        var right = { x: Math.cos(self.orbit.theta), z: -Math.sin(self.orbit.theta) };
-        var fwd = { x: Math.sin(self.orbit.theta), z: Math.cos(self.orbit.theta) };
-        self.orbit.target.x -= dx * s * right.x;
-        self.orbit.target.z -= dx * s * right.z;
-        self.orbit.target.x += dy * s * fwd.x;
-        self.orbit.target.z += dy * s * fwd.z;
+      if (self.view !== '3d') return;
+      var p = pointers.get(e.pointerId);
+      if (!p) return;
+      var dx = e.clientX - p.x, dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      if (pointers.size >= 2) {
+        // Two-finger drag pans by the midpoint; pinch zooms.
+        var s = twoFingerState();
+        if (lastMid) self.pan3D(s.mid.x - lastMid.x, s.mid.y - lastMid.y);
+        if (lastDist > 0 && s.dist > 0) {
+          self.orbit.radius = Math.max(4, Math.min(60, self.orbit.radius * (lastDist / s.dist)));
+        }
+        lastMid = s.mid; lastDist = s.dist;
+        return;
+      }
+      // Single pointer: right/middle-drag pans, left-drag orbits
+      // (or pans when the Pan tool is on).
+      if (p.button === 2 || p.button === 1 || self.panMode) {
+        self.pan3D(dx, dy);
       } else {
-        self.orbit.theta -= dx * 0.006;
-        self.orbit.phi = Math.max(0.15, Math.min(1.5, self.orbit.phi - dy * 0.005));
+        self.orbit3D(dx, dy);
       }
     });
-    function endDrag(e) {
-      if (self.view !== '3d') { dragging = false; panning = false; return; }
-      // A click (no real drag) picks the object under the pointer.
-      if (dragging && Math.abs(e.clientX - downX) < 5 && Math.abs(e.clientY - downY) < 5) {
+    function endPointer(e) {
+      if (!pointers.has(e.pointerId)) return;
+      var wasSingle = pointers.size === 1;
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) { lastMid = null; lastDist = 0; }
+      if (self.view !== '3d') return;
+      // A left click (no real drag) picks the object under the pointer.
+      // Right-clicks do not pick (they open the context menu in the
+      // flat view, and do nothing here).
+      if (wasSingle && downButton === 0 &&
+          Math.abs(e.clientX - downX) < 5 && Math.abs(e.clientY - downY) < 5) {
         self._pickDevice(e);
       }
-      dragging = false;
-      panning = false;
     }
-    el.addEventListener('pointerup', endDrag);
-    el.addEventListener('pointercancel', function () { dragging = false; });
+    el.addEventListener('pointerup', endPointer);
+    el.addEventListener('pointercancel', function (e) {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) { lastMid = null; lastDist = 0; }
+    });
     el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     el.addEventListener('wheel', function (e) {
       if (self.view !== '3d') return;
@@ -235,12 +305,10 @@
     this.scene.updateMatrixWorld(true);
     this._applyLights();
     this._applyViewVisibility();
-    // Frame the 3D camera on the plan (angle kept, target reset).
-    var cx = (this.bounds.minX + this.bounds.maxX) / 2;
-    var cz = (this.bounds.minY + this.bounds.maxY) / 2;
-    this.orbit.target = new global.THREE.Vector3(cx, 0, cz);
-    var span = Math.max(this.bounds.maxX - this.bounds.minX, this.bounds.maxY - this.bounds.minY);
-    this.orbit.radius = Math.max(10, span * 1.35);
+    // Frame the 3D camera on the plan the FIRST time only. After that
+    // the user's pan/zoom is theirs — a rebuild (every data change
+    // calls refreshModel) must not reset it, or panning "does not work".
+    if (!this.orbit.target) this.frame3D();
   };
 
   function clearGroup(group) {

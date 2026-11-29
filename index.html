@@ -23,7 +23,7 @@
     <div id="haStatus" class="ha-status" title="Home Assistant connection">HA: not connected</div>
     <button id="btnImport" class="top-btn" title="Import a base file (.json)">Import</button>
     <button id="btnExport" class="top-btn" title="Export the base file (.json)">Export</button>
-    <button id="btnSave" class="top-btn" title="Save to this browser">Save</button>
+    <button id="btnSave" class="top-btn" title="Save to the hub">Save</button>
     <button id="btnPanel" class="top-btn panel-toggle" aria-pressed="true" title="Show / hide the inspector">Panel</button>
     <input type="file" id="fileImport" accept=".json,application/json" hidden>
   </header>
@@ -52,6 +52,15 @@
       <button id="btnView3d" class="view-btn active" title="Show the 3D view">3D</button>
       <button id="btnLowWalls" class="view-btn" title="Drop the walls to dollhouse height">Low walls</button>
     </span>
+    <span class="sep"></span>
+    <div id="stylePicker" class="style-picker" title="Furniture style">
+      <button id="styleBtn" class="style-btn" type="button" aria-haspopup="true" aria-expanded="false">
+        <img id="styleIcon" src="assets/styles/sims.webp" alt="" width="20" height="20">
+        <span id="styleName">Sims</span>
+        <span class="style-caret">▾</span>
+      </button>
+      <div id="styleList" class="style-list hidden" role="menu" aria-label="Furniture styles"></div>
+    </div>
   </div>
 
   <!-- Main area -->
@@ -74,6 +83,7 @@
       <div id="hintPill" class="hint-pill hidden"></div>
       <button id="edgeTab" class="edge-tab hidden" title="Show the inspector">‹ Inspector</button>
       <div id="toast" class="toast hidden"></div>
+      <div id="ctxMenu" class="ctx-menu hidden" role="menu"></div>
     </div>
 
     <!-- Right inspector -->
@@ -110,6 +120,7 @@
     <span id="hint">Select a tool to begin.</span>
     <span class="spacer"></span>
     <span id="nudgeHint">←↑↓→ nudge 5 cm · no snap</span>
+    <span id="saveStatus" title="Where the plan is saved"></span>
     <span id="modeLabel">View</span>
     <span id="cursorPos"></span>
   </footer>

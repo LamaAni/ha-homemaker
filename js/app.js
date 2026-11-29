@@ -283,7 +283,7 @@
 
   /** Frame the flat camera on the current floor. */
   function fitView() {
-    if (view) view.fitFlat();
+    if (view) { view.fitFlat(); view.frame3D(); }
   }
 
   /** Rebuild the scene from the base file (model + overlays). */
@@ -297,6 +297,7 @@
     var want3d = state.mode === 'view' && state.view3dOn && view.available;
     view.setView(want3d ? '3d' : 'flat');
     view.setEditMode(state.mode === 'edit');
+    view.setPanMode(state.tool === 'pan');
     view.setGhostFloor(currentGhost());
     $('btnView3d').classList.toggle('active', want3d);
     $('btnView2d').classList.toggle('active', !want3d);
@@ -628,6 +629,107 @@
     moveSelection(dx, dy, false); // never snaps to grid
   }
 
+  // ------------------------------------------------------- context menu
+
+  var rdown = null; // right-button down state {x, y, moved} for click-vs-drag
+
+  function isContextMenuOpen() {
+    var m = $('ctxMenu');
+    return !!(m && !m.classList.contains('hidden'));
+  }
+
+  function closeContextMenu() {
+    var m = $('ctxMenu');
+    if (m) m.classList.add('hidden');
+  }
+
+  function openContextMenu(clientX, clientY, hit) {
+    var m = $('ctxMenu');
+    if (!m) return;
+    // Right-clicking an object selects it (unless it is already in a
+    // multi-selection); right-clicking empty space clears the selection.
+    if (hit) {
+      if (!isSelected(hit.kind, hit.id)) selectOnly(hit);
+    } else {
+      selectOnly(null);
+    }
+    var canEdit = state.mode === 'edit';
+    var hasSel = state.selection.length > 0;
+    var items = [];
+    if (hit) {
+      items.push({ label: 'Cut', hint: 'Ctrl+X', run: cutSelection, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Copy', hint: 'Ctrl+C', run: copySelection, disabled: !hasSel });
+      items.push({ label: 'Paste', hint: 'Ctrl+V', run: pasteClipboard, disabled: !canEdit || !clipboard });
+      items.push({ label: 'Duplicate', hint: 'Ctrl+D', run: duplicateSelection, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Delete', hint: 'Del', run: deleteSelection, disabled: !canEdit || !hasSel });
+      items.push({ sep: true });
+      items.push({ label: 'Rotate 90°', hint: 'R', run: function () { rotateSelectionBy(90); }, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Rotate −90°', run: function () { rotateSelectionBy(-90); }, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Flip horizontal', run: function () { flipSelection(true); }, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Flip vertical', run: function () { flipSelection(false); }, disabled: !canEdit || !hasSel });
+      items.push({ sep: true });
+      items.push({ label: 'Bring to front', run: function () { arrangeSelection('front'); }, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Send to back', run: function () { arrangeSelection('back'); }, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Bring forward', run: function () { arrangeSelection('forward'); }, disabled: !canEdit || !hasSel });
+      items.push({ label: 'Send backward', run: function () { arrangeSelection('backward'); }, disabled: !canEdit || !hasSel });
+      items.push({ sep: true });
+      items.push({ label: 'Properties', run: function () {
+        setPanel(true);
+        var inp = $('inspBody').querySelector('input, select');
+        if (inp) inp.focus();
+      }, disabled: !hasSel });
+    } else {
+      items.push({ label: 'Paste', hint: 'Ctrl+V', run: pasteClipboard, disabled: !canEdit || !clipboard });
+      items.push({ label: 'Select all', hint: 'Ctrl+A', run: selectAll });
+      if (canEdit) {
+        items.push({ sep: true });
+        if (state.editSub === 'floorplan') {
+          items.push({ label: 'Add wall', run: function () { setTool('wall'); } });
+          items.push({ label: 'Add room', run: function () { setTool('room'); } });
+          items.push({ label: 'Add door', run: function () { setTool('door'); } });
+          items.push({ label: 'Add window', run: function () { setTool('window'); } });
+          items.push({ label: 'Add stairs', run: function () { setTool('stairs'); } });
+        } else {
+          items.push({ label: 'Add item…', run: function () { openFloatPanel(state.placingCategory || 'seating'); } });
+        }
+      }
+    }
+    m.innerHTML = '';
+    items.forEach(function (it) {
+      if (it.sep) {
+        var hr = document.createElement('div');
+        hr.className = 'ctx-sep';
+        m.appendChild(hr);
+        return;
+      }
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ctx-item' + (it.disabled ? ' disabled' : '');
+      b.textContent = it.label;
+      if (it.hint) {
+        var h = document.createElement('span');
+        h.className = 'ctx-hint';
+        h.textContent = it.hint;
+        b.appendChild(h);
+      }
+      if (!it.disabled) {
+        b.addEventListener('click', function () {
+          closeContextMenu();
+          it.run();
+        });
+      }
+      m.appendChild(b);
+    });
+    // Keep the menu on screen.
+    m.classList.remove('hidden');
+    var w = m.offsetWidth, hgt = m.offsetHeight;
+    var x = clientX, y = clientY;
+    if (x + w > window.innerWidth - 8) x = Math.max(8, window.innerWidth - w - 8);
+    if (y + hgt > window.innerHeight - 8) y = Math.max(8, window.innerHeight - hgt - 8);
+    m.style.left = x + 'px';
+    m.style.top = y + 'px';
+  }
+
   // ------------------------------------------------------- pointer input
   // All editing happens on the flat view: the pointer is raycast onto
   // the floor plane, and the tools edit the base file. The 3D view has
@@ -656,7 +758,18 @@
     }, { passive: false });
     el.addEventListener('contextmenu', function (e) {
       e.preventDefault();
-      cancelTransient();
+      if (!view || view.view !== 'flat') return;
+      // A right click without a drag opens the menu; a right drag
+      // pans (handled in onPointerDown/onPointerMove) and does not.
+      if (rdown && !rdown.moved) {
+        openContextMenu(e.clientX, e.clientY, pickAt(e.clientX, e.clientY));
+      }
+      rdown = null;
+    });
+    // Clicking anywhere outside the menu closes it.
+    document.addEventListener('pointerdown', function (e) {
+      var m = $('ctxMenu');
+      if (m && !m.classList.contains('hidden') && !m.contains(e.target)) closeContextMenu();
     });
     el.addEventListener('dblclick', function () {
       if (state.wallChain) finishWallChain();
@@ -683,6 +796,14 @@
     var plan = view.screenToPlan(e.clientX, e.clientY);
     if (!plan) return;
     var alt = e.altKey;
+
+    // Right button: a drag pans, a click (no drag) opens the menu.
+    if (e.button === 2) {
+      rdown = { x: e.clientX, y: e.clientY, moved: false };
+      drag = { mode: 'rpan', last: { x: e.clientX, y: e.clientY } };
+      if (el) el.style.cursor = 'grabbing';
+      return;
+    }
 
     // Alt + drag with Select and nothing selected = pan.
     if (alt && state.tool === 'select' && !state.selection.length) {
@@ -784,6 +905,12 @@
       drag.last = { x: e.clientX, y: e.clientY };
       return;
     }
+    if (drag.mode === 'rpan') {
+      view.panFlat(e.clientX - drag.last.x, e.clientY - drag.last.y);
+      drag.last = { x: e.clientX, y: e.clientY };
+      if (rdown && Math.hypot(e.clientX - rdown.x, e.clientY - rdown.y) > 5) rdown.moved = true;
+      return;
+    }
     if (drag.mode === 'move') {
       if (!drag.moved) { snapshot(); drag.moved = true; }
       // Dragging snaps to the grid; arrow keys do not.
@@ -817,6 +944,12 @@
     }
     if (!drag) return;
 
+    if (drag.mode === 'rpan') {
+      // Right-drag pan: clear the drag, but keep rdown so the
+      // contextmenu event (which fires next) can tell a click from a drag.
+      drag = null;
+      return;
+    }
     if (drag.mode === 'marquee') {
       view.setRubberRect(null, null);
       if (plan && Math.hypot(plan.x - drag.start.x, plan.y - drag.start.y) > 0.05) {
@@ -984,6 +1117,7 @@
       x: G.snap(plan.x - type.w / 2, state.grid),
       y: G.snap(plan.y - type.h / 2, state.grid),
       w: type.w, h: type.h, angle: 0,
+      height: type.height != null ? type.height : 0.6,
     };
     floor().items.push(item);
     state.selection = [{ kind: 'item', id: item.id }];
@@ -1057,6 +1191,7 @@
         (obj.entity_id ? ' · <span title="Home Assistant entity">' + escapeHtml(obj.entity_id) + '</span>' : '') + '</div>' +
         '<div class="field"><label>Name</label><input type="text" id="inspName" value="' + escapeHtml(obj.name) + '"></div>' +
         numField('Width (m)', obj.w) + numField('Depth (m)', obj.h) +
+        numField('Height (m)', Scene ? Scene.effectiveHeight(obj) : (obj.height || 0.6)) +
         numField('Angle (°)', obj.angle || 0, 1) +
         numField('X (m)', Math.round(obj.x * 100) / 100) + numField('Y (m)', Math.round(obj.y * 100) / 100);
       if (obj.entity_id) {
@@ -1140,9 +1275,13 @@
         obj.x2 = obj.x1 + Math.cos(ang) * v;
         obj.y2 = obj.y1 + Math.sin(ang) * v;
       } else if (sel.kind === 'opening') {
-        obj.length = Math.max(0.2, v);
+        // Keep the opening on its wall: clamp to the wall's length.
+        var info = G.findWallForOpening(obj, floor().walls);
+        var maxLen = info ? Math.max(0.2, info.len - info.t0) : v;
+        obj.length = Math.max(0.2, Math.min(v, maxLen));
       }
     }
+    else if (label === 'Height (m)') obj.height = Math.max(0.05, v);
     else if (label === 'Thickness (m)') obj.thickness = Math.max(0.03, v);
     else if (label === 'Steps') obj.steps = Math.max(2, Math.round(v));
   }
@@ -1224,6 +1363,7 @@
     if (view) {
       view.setWallChain(null);
       view.setRoomDraft(null);
+      view.setPanMode(tool === 'pan');
     }
     updateRailActive();
     updateHint();
@@ -1369,7 +1509,29 @@
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault(); copySelection(); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+        e.preventDefault(); cutSelection(); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        e.preventDefault(); pasteClipboard(); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault(); duplicateSelection(); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault(); selectAll(); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === ']') {
+        e.preventDefault(); arrangeSelection(e.shiftKey ? 'front' : 'forward'); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '[') {
+        e.preventDefault(); arrangeSelection(e.shiftKey ? 'back' : 'backward'); return;
+      }
       if (e.key === 'Escape') {
+        if (isContextMenuOpen()) { closeContextMenu(); return; }
         if (state.wallChain || state.roomDraft || state.placing) { cancelTransient(); return; }
         selectOnly(null);
         return;
@@ -1484,7 +1646,7 @@
     };
 
     $('btnExport').onclick = exportData;
-    $('btnSave').onclick = function () { saveLocal(); toast('Saved in this browser'); };
+    $('btnSave').onclick = saveToHub;
     $('btnImport').onclick = function () { $('fileImport').click(); };
     $('fileImport').onchange = function () {
       if ($('fileImport').files[0]) importData($('fileImport').files[0]);
@@ -1499,14 +1661,6 @@
       if (view) view.setLowWalls(state.lowWalls);
     };
 
-    var panelVisible = true;
-    function setPanel(v) {
-      panelVisible = v;
-      $('inspector').classList.toggle('hidden', !v);
-      $('edgeTab').classList.toggle('hidden', v);
-      $('btnPanel').setAttribute('aria-pressed', v ? 'true' : 'false');
-      if (view) view.resize();
-    }
     $('btnPanel').onclick = function () { setPanel(!panelVisible); };
     $('btnClosePanel').onclick = function () { setPanel(false); };
     $('edgeTab').onclick = function () { setPanel(true); };
@@ -1535,7 +1689,8 @@
       fitView();
       setMode('view'); // View is the default.
       renderAll();
-      if (source === 'local') toast('Loaded your saved plan from this browser');
+      if (source === 'hub') { toast('Loaded your saved plan from the hub'); setSaveStatus('Saved to the hub'); }
+      else if (source === 'local') toast('Loaded your saved plan from this browser');
     });
   }
 
