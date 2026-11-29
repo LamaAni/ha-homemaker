@@ -18,9 +18,11 @@
   var Catalog = global.HomemakerCatalog;
   var HA = global.HomemakerHA;
   var Scene = global.HomemakerScene;
+  var M3D = global.HomemakerModel3D;
 
   var LS_KEY = 'homemaker-base-v1';
   var LS_META_KEY = 'homemaker-base-v1-meta';
+  var STYLE_KEY = 'homemaker-style-v1';
   var NUDGE = 0.05; // arrow-key nudge, metres — never snaps to grid
   var SNAP_DEFAULT = 0.5;
 
@@ -153,6 +155,84 @@
       id: G.uid('floor'), name: name || 'Floor ' + (level + 1), level: level || 0,
       wallHeight: 2.6, rooms: [], walls: [], openings: [], items: [], stairs: [],
     };
+  }
+
+  // ------------------------------------------------------- style picker
+
+  /** The style picker in the view bar: a thumbnail + name per style. */
+  function initStylePicker() {
+    var btn = $('styleBtn'), list = $('styleList');
+    if (!btn || !list || !M3D) return;
+    var saved = null;
+    try { saved = localStorage.getItem(STYLE_KEY); } catch (e) {}
+    var current = M3D.setStyle(saved || 'sims');
+    list.innerHTML = '';
+    M3D.styleList().forEach(function (st) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'style-option' + (st.id === current ? ' active' : '');
+      b.setAttribute('role', 'menuitem');
+      b.dataset.style = st.id;
+      b.innerHTML = '<img src="assets/styles/' + st.id + '.webp" alt="" width="32" height="32">' +
+        '<span class="sname">' + st.name + '</span>' +
+        (st.id === current ? '<span class="scheck">✓</span>' : '');
+      b.addEventListener('click', function () {
+        applyStyle(st.id);
+        closeStyleList();
+      });
+      list.appendChild(b);
+    });
+    updateStyleButton(current);
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var hidden = list.classList.toggle('hidden');
+      btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    });
+    document.addEventListener('pointerdown', function (e) {
+      if (!list.classList.contains('hidden') && !$('stylePicker').contains(e.target)) closeStyleList();
+    });
+  }
+
+  function updateStyleButton(id) {
+    var st = M3D ? M3D.styleById(id) : { id: 'sims', name: 'Sims' };
+    var icon = $('styleIcon'), name = $('styleName');
+    if (icon) icon.src = 'assets/styles/' + st.id + '.webp';
+    if (name) name.textContent = st.name;
+    var list = $('styleList');
+    if (list) {
+      list.querySelectorAll('.style-option').forEach(function (b) {
+        var active = b.dataset.style === st.id;
+        b.classList.toggle('active', active);
+        var check = b.querySelector('.scheck');
+        if (check) check.remove();
+        if (active) {
+          var c = document.createElement('span');
+          c.className = 'scheck'; c.textContent = '✓';
+          b.appendChild(c);
+        }
+      });
+    }
+  }
+
+  function closeStyleList() {
+    var list = $('styleList');
+    if (list) list.classList.add('hidden');
+    var btn = $('styleBtn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function isStyleListOpen() {
+    var list = $('styleList');
+    return !!(list && !list.classList.contains('hidden'));
+  }
+
+  /** Switch the furniture style and rebuild the scene (both views). */
+  function applyStyle(id) {
+    if (!M3D) return;
+    var current = M3D.setStyle(id);
+    try { localStorage.setItem(STYLE_KEY, current); } catch (e) {}
+    updateStyleButton(current);
+    renderAll();
   }
 
   // ------------------------------------------------------- data loading
@@ -1532,6 +1612,7 @@
       }
       if (e.key === 'Escape') {
         if (isContextMenuOpen()) { closeContextMenu(); return; }
+        if (isStyleListOpen()) { closeStyleList(); return; }
         if (state.wallChain || state.roomDraft || state.placing) { cancelTransient(); return; }
         selectOnly(null);
         return;
@@ -1602,6 +1683,7 @@
     }
     bindViewInput();
     bindKeyboard();
+    initStylePicker(); // sets the saved style before the first scene build
 
     $('modeView').onclick = function () { setMode('view'); };
     $('modeEdit').onclick = function () { setMode('edit'); };
