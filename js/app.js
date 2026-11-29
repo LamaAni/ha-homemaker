@@ -119,6 +119,7 @@
     $('edgeTab').classList.toggle('hidden', v);
     $('btnPanel').setAttribute('aria-pressed', v ? 'true' : 'false');
     if (view) view.resize();
+    saveUIState(); // item 20: remember the panel state
   }
 
   var floor = function () { return state.data.floors[state.floorIndex]; };
@@ -225,6 +226,9 @@
     if (!btn || !list || !M3D) return;
     var saved = null;
     try { saved = localStorage.getItem(STYLE_KEY); } catch (e) {}
+    // Item 20: the saved UI state is the primary source for the
+    // style (it also carries the theme, view, mode, floor, camera).
+    if (savedUI && savedUI.style) saved = savedUI.style;
     var current = M3D.setStyle(saved || 'sims');
     list.innerHTML = '';
     M3D.styleList().forEach(function (st) {
@@ -313,6 +317,7 @@
     updateStyleButton(current);
     Log.event('style', 'style switched to ' + current);
     renderAll();
+    saveUIState(); // item 20: remember the style
   }
 
   var THEME_KEY = 'homemaker-theme-v1';
@@ -329,11 +334,14 @@
     try { localStorage.setItem(THEME_KEY, d ? 'dark' : 'light'); } catch (e) {}
     Log.event('theme', 'theme -> ' + (d ? 'dark' : 'light'));
     if (view && view.setTheme) view.setTheme(d);
+    saveUIState(); // item 20: remember the theme
   }
 
   function initTheme() {
     var saved = null;
     try { saved = localStorage.getItem(THEME_KEY); } catch (e) {}
+    // Item 20: the saved UI state is the primary source for the theme.
+    if (savedUI && savedUI.theme) saved = savedUI.theme;
     applyTheme(saved === 'dark');
   }
 
@@ -469,6 +477,184 @@
   /** Frame the flat camera on the current floor. */
   function fitView() {
     if (view) { view.fitFlat(); view.frame3D(); }
+  }
+
+  // ------------------------------------------------------- bottom bar (item 19)
+  // Fit to model, the orientation cube, and the zoom readout live
+  // in the status bar. They update on a short interval so the cube
+  // and the zoom track the camera while it moves.
+  var viewCube = null;
+
+  function isFlatView() {
+    return !(state.mode === 'view' && state.view3dOn && view && view.available);
+  }
+
+  // Current zoom as a percentage of the 100% reference:
+  // flat = pxPerM / 50; 3D = framed radius / orbit radius.
+  function zoomPercent() {
+    if (!view) return 100;
+    if (isFlatView()) return (view.flat.pxPerM / 50) * 100;
+    var framed = view.getFramedRadius ? view.getFramedRadius() : 10;
+    var r = view.orbit && view.orbit.radius ? view.orbit.radius : framed;
+    return (framed / r) * 100;
+  }
+
+  // Clicking the zoom readout resets to 100% (fit is separate).
+  function resetZoom() {
+    if (!view) return;
+    if (isFlatView()) {
+      view.flat.pxPerM = 50;
+      view._updateOrtho();
+    } else {
+      view.orbit.radius = view.getFramedRadius ? view.getFramedRadius() : view.orbit.radius;
+    }
+    updateBottomBar();
+    saveUIState();
+  }
+
+  function updateBottomBar() {
+    var zl = $('zoomLevel');
+    if (zl && view) {
+      var pct = zoomPercent();
+      if (isFlatView()) {
+        // Flat: percentage + a CAD scale (100% = 1:50).
+        var scale = Math.max(1, Math.round(2500 / view.flat.pxPerM));
+        zl.textContent = Math.round(pct) + '% · 1:' + scale;
+      } else {
+        zl.textContent = Math.round(pct) + '%';
+      }
+    }
+    if (viewCube && view) {
+      var orbit = view.getOrbit ? view.getOrbit() : { theta: 0, phi: 0.95 };
+      viewCube.draw(orbit.theta, orbit.phi, isFlatView());
+    }
+  }
+
+  function initBottomBar() {
+    $('btnFit').onclick = function () {
+      fitView();
+      updateBottomBar();
+      saveUIState();
+      Log.event('view', 'Fit to model');
+    };
+    $('zoomLevel').onclick = function () {
+      resetZoom();
+      Log.event('view', 'Zoom reset to 100%');
+    };
+    if (global.HomemakerViewCube) {
+      viewCube = new global.HomemakerViewCube($('viewCube'), function (faceId) {
+        // Clicking a face snaps the camera to that view.
+        var snap = global.HomemakerViewCube.SNAP[faceId];
+        if (!snap || !view) return;
+        if (state.mode !== 'view') setMode('view');
+        state.view3dOn = true;
+        applyViewMode();
+        view.setOrbit(snap.theta, snap.phi);
+        updateBottomBar();
+        saveUIState();
+        Log.event('view', 'View cube -> ' + faceId);
+      });
+    }
+    setInterval(updateBottomBar, 150);
+  }
+
+  // ------------------------------------------------------- UI state (item 20)
+  // The UI state (view, mode, style, theme, floor, camera, panels)
+  // is remembered across reloads in localStorage. This is UI only —
+  // it never touches the plan (the plan is saved to the hub /
+  // localStorage separately). The style and theme also keep their
+  // existing keys (homemaker-style-v1 / homemaker-theme-v1) so
+  // older saves still restore.
+  var UI_KEY = 'homemaker-ui-v1';
+  var savedUI = null; // the UI state read at startup, if any
+  var _lastSavedUI = null;
+
+  function collectUIState() {
+    return {
+      version: 1,
+      view: state.view3dOn ? '3d' : 'flat',
+      mode: state.mode,
+      sub: state.editSub,
+      floorIndex: state.floorIndex,
+      style: M3D ? M3D.getStyle() : 'sims',
+      theme: state.dark ? 'dark' : 'light',
+      lowWalls: !!state.lowWalls,
+      ceiling: !!(view && view.isCeilingVisible && view.isCeilingVisible()),
+      panel: panelVisible,
+      camera: view && view.getCameraState ? view.getCameraState() : null,
+    };
+  }
+
+  // Write the UI state only when it changed (cheap: the camera
+  // moves continuously, so this is also called on an interval).
+  function saveUIState() {
+    try {
+      var json = JSON.stringify(collectUIState());
+      if (json !== _lastSavedUI) {
+        localStorage.setItem(UI_KEY, json);
+        _lastSavedUI = json;
+      }
+    } catch (e) { /* private mode / quota — the app still works */ }
+  }
+
+  function loadUIState() {
+    try {
+      var raw = localStorage.getItem(UI_KEY);
+      if (!raw) return null;
+      var ui = JSON.parse(raw);
+      if (!ui || typeof ui !== 'object') return null;
+      return ui;
+    } catch (e) { return null; }
+  }
+
+  // Restore the saved UI state after the plan loads. The camera is
+  // applied instead of fitting (fit only happens with no saved
+  // camera). The plan is never touched here.
+  function applyUIState(ui) {
+    if (!ui) return;
+    if (typeof ui.floorIndex === 'number' && ui.floorIndex >= 0 &&
+        ui.floorIndex < state.data.floors.length) {
+      state.floorIndex = ui.floorIndex;
+    }
+    if (ui.view === '3d' || ui.view === 'flat') state.view3dOn = ui.view === '3d';
+    if (ui.lowWalls) {
+      state.lowWalls = true;
+      $('btnLowWalls').classList.add('active');
+      if (view) view.setLowWalls(true);
+    }
+    if (ui.ceiling && view) {
+      view.setCeilingVisible(true);
+      $('btnCeiling').classList.add('active');
+    }
+    if (typeof ui.panel === 'boolean') setPanel(ui.panel);
+    if (ui.mode === 'view' || ui.mode === 'edit') setMode(ui.mode, ui.sub);
+    if (ui.camera && view) view.setCameraState(ui.camera);
+  }
+
+  // Reset UI (item 20): restore the DEFAULT UI state and clear the
+  // saved UI state. The plan is untouched — only the UI resets.
+  function resetUI() {
+    try { localStorage.removeItem(UI_KEY); } catch (e) {}
+    _lastSavedUI = null;
+    try { localStorage.setItem(STYLE_KEY, 'sims'); } catch (e) {}
+    try { localStorage.setItem(THEME_KEY, 'light'); } catch (e) {}
+    applyStyle('sims');
+    applyTheme(false);
+    state.floorIndex = 0;
+    state.lowWalls = false;
+    $('btnLowWalls').classList.remove('active');
+    if (view) view.setLowWalls(false);
+    if (view) view.setCeilingVisible(false);
+    $('btnCeiling').classList.remove('active');
+    state.view3dOn = true;
+    setPanel(true);
+    setMode('view', 'floorplan');
+    fitView();
+    renderAll();
+    updateBottomBar();
+    saveUIState();
+    toast('UI reset to defaults — your plan is untouched');
+    Log.event('ui', 'UI reset to defaults');
   }
 
   /** Rebuild the scene from the base file (model + overlays). */
@@ -1694,6 +1880,7 @@
     renderInspector();
     updateHint();
     renderAll();
+    saveUIState(); // item 20: remember the mode/sub-mode
   }
 
   // ------------------------------------------------------------- hints
@@ -1795,6 +1982,14 @@
         rotateSelection();
         return;
       }
+      // Item 19: F or Home fits the whole model in view.
+      if ((e.key.toLowerCase() === 'f' || e.key === 'Home') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        fitView();
+        updateBottomBar();
+        saveUIState();
+        return;
+      }
       var step = nudgeStep();
       var dx = 0, dy = 0;
       if (e.key === 'ArrowLeft') dx = -step;
@@ -1854,8 +2049,20 @@
     }
     bindViewInput();
     bindKeyboard();
+    // Item 20: read the saved UI state before anything applies it
+    // (style/theme read it in initStylePicker/initTheme; the rest
+    // is applied after the plan loads).
+    savedUI = loadUIState();
     initStylePicker(); // sets the saved style before the first scene build
     initTheme(); // restores the saved theme (light by default)
+    initBottomBar(); // item 19: Fit, view cube, zoom readout
+    // Item 20: Reset UI restores the defaults; the plan is untouched.
+    $('btnResetUI').onclick = resetUI;
+    // Item 20: persist the UI state — on a 1s interval (the camera
+    // moves continuously) and when leaving the page.
+    setInterval(saveUIState, 1000);
+    window.addEventListener('pagehide', saveUIState);
+    window.addEventListener('beforeunload', saveUIState);
 
     // The logger's context: every entry carries the current style,
     // view, mode and floor, so a log line is debuggable on its own.
@@ -1928,12 +2135,13 @@
       $('fileImport').value = '';
     };
 
-    $('btnView2d').onclick = function () { state.view3dOn = false; applyViewMode(); };
-    $('btnView3d').onclick = function () { state.view3dOn = true; applyViewMode(); };
+    $('btnView2d').onclick = function () { state.view3dOn = false; applyViewMode(); saveUIState(); };
+    $('btnView3d').onclick = function () { state.view3dOn = true; applyViewMode(); saveUIState(); };
     $('btnLowWalls').onclick = function () {
       state.lowWalls = !state.lowWalls;
       $('btnLowWalls').classList.toggle('active', state.lowWalls);
       if (view) view.setLowWalls(state.lowWalls);
+      saveUIState();
     };
 
     // Item 18: ceiling toggle (view bar). Default hidden; when
@@ -1943,6 +2151,7 @@
       if (view) view.setCeilingVisible(on);
       $('btnCeiling').classList.toggle('active', on);
       Log.event('view', 'Ceiling ' + (on ? 'shown' : 'hidden'));
+      saveUIState();
     };
 
     // Item 17: wall height input (floor panel). Metric/imperial
@@ -1980,9 +2189,18 @@
 
     loadData().then(function (source) {
       if (view) view.resize();
-      fitView();
-      setMode('view'); // View is the default.
+      // Item 20: restore the saved UI state (view, mode, floor,
+      // camera, panels) so Zav lands where he left off. With no
+      // saved UI state, fit the model and start in View mode.
+      if (savedUI) {
+        applyUIState(savedUI);
+        if (!savedUI.camera) fitView();
+      } else {
+        fitView();
+        setMode('view'); // View is the default.
+      }
       renderAll();
+      updateBottomBar();
       Log.event('load', 'loaded from ' + source);
       if (source === 'hub') { toast('Loaded your saved plan from the hub'); setSaveStatus('Saved to the hub'); }
       else if (source === 'local') toast('Loaded your saved plan from this browser');
@@ -2043,6 +2261,24 @@
       var p = view.getCeilingClipPlane();
       return p ? { normal: { x: p.normal.x, y: p.normal.y, z: p.normal.z }, constant: p.constant } : null;
     },
+    fitView: fitView,
+    zoomPercent: zoomPercent,
+    resetZoom: resetZoom,
+    zoomText: function () { var el = document.getElementById('zoomLevel'); return el ? el.textContent : ''; },
+    getOrbit: function () { return view && view.getOrbit ? view.getOrbit() : null; },
+    setOrbit: function (t, p) { if (view) view.setOrbit(t, p); },
+    getUIState: collectUIState,
+    saveUIState: saveUIState,
+    resetUI: resetUI,
+    getSavedUI: loadUIState,
+    setFloorIndex: function (i) { state.floorIndex = i; renderAll(); saveUIState(); },
+    getFloorIndex: function () { return state.floorIndex; },
+    isPanelVisible: function () { return panelVisible; },
+    setPanel: setPanel,
+    setView3d: function (v) { state.view3dOn = !!v; applyViewMode(); saveUIState(); },
+    isView3d: function () { return state.view3dOn; },
+    viewCube: function () { return viewCube; },
+    updateBottomBar: updateBottomBar,
   };
 
   if (document.readyState === 'loading') {

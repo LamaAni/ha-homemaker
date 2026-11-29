@@ -137,6 +137,65 @@
     this.orbit.radius = Math.max(10, span * 1.35);
   };
 
+  // The radius frame3D would use for the current plan (item 19):
+  // the 100% zoom reference for the 3D zoom readout.
+  View.prototype.getFramedRadius = function () {
+    if (!this.bounds) return 10;
+    var span = Math.max(this.bounds.maxX - this.bounds.minX, this.bounds.maxY - this.bounds.minY);
+    return Math.max(10, span * 1.35);
+  };
+
+  // Orbit accessors (item 19): the view cube reads the camera
+  // orientation and snaps it by setting theta/phi.
+  View.prototype.getOrbit = function () {
+    return {
+      theta: this.orbit.theta,
+      phi: this.orbit.phi,
+      radius: this.orbit.radius,
+      target: this.orbit.target ? { x: this.orbit.target.x, y: this.orbit.target.y, z: this.orbit.target.z } : null,
+    };
+  };
+
+  View.prototype.setOrbit = function (theta, phi) {
+    if (typeof theta === 'number') this.orbit.theta = theta;
+    if (typeof phi === 'number') this.orbit.phi = Math.max(0.05, Math.min(Math.PI - 0.05, phi));
+  };
+
+  // Camera state for UI persistence (item 20): the 3D orbit and
+  // the flat pan/zoom, as plain JSON.
+  View.prototype.getCameraState = function () {
+    return {
+      orbit: {
+        theta: this.orbit.theta,
+        phi: this.orbit.phi,
+        radius: this.orbit.radius,
+        target: this.orbit.target ? { x: this.orbit.target.x, y: this.orbit.target.y, z: this.orbit.target.z } : null,
+      },
+      flat: { cx: this.flat.cx, cz: this.flat.cz, pxPerM: this.flat.pxPerM },
+    };
+  };
+
+  View.prototype.setCameraState = function (cam) {
+    if (!cam) return;
+    if (cam.orbit) {
+      if (typeof cam.orbit.theta === 'number') this.orbit.theta = cam.orbit.theta;
+      if (typeof cam.orbit.phi === 'number') this.orbit.phi = Math.max(0.05, Math.min(Math.PI - 0.05, cam.orbit.phi));
+      if (typeof cam.orbit.radius === 'number') this.orbit.radius = cam.orbit.radius;
+      if (cam.orbit.target) {
+        this.orbit.target = new global.THREE.Vector3(
+          cam.orbit.target.x || 0, cam.orbit.target.y || 0, cam.orbit.target.z || 0);
+      }
+    }
+    if (cam.flat) {
+      if (typeof cam.flat.cx === 'number') this.flat.cx = cam.flat.cx;
+      if (typeof cam.flat.cz === 'number') this.flat.cz = cam.flat.cz;
+      if (typeof cam.flat.pxPerM === 'number') {
+        this.flat.pxPerM = Math.max(8, Math.min(200, cam.flat.pxPerM));
+      }
+      this._updateOrtho();
+    }
+  };
+
   /** Whether a left-drag in the 3D view pans (Pan tool) or orbits. */
   View.prototype.setPanMode = function (pan) {
     this.panMode = !!pan;

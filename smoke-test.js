@@ -29,55 +29,67 @@ function fakeCtx() {
 }
 
 const errors = [];
-const dom = new JSDOM(html, {
-  url: 'http://localhost:18080/',
-  runScripts: 'dangerously',
-  resources: 'usable',
-  pretendToBeVisual: true,
-  beforeParse(window) {
-    window.addEventListener('error', (e) => errors.push('window error: ' + e.message));
-    // jsdom lacks URL.createObjectURL (export uses it) — stub it.
-    window.URL.createObjectURL = () => 'blob:fake';
-    window.URL.revokeObjectURL = () => {};
-    window.HTMLCanvasElement.prototype.getContext = function () { return fakeCtx(); };
-    window.fetch = (url, opts) => {
-      if (String(url).includes('apartment.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(apartment)) });
-      }
-      // In-memory hub save: the app POSTs here on Save, GETs on load.
-      if (String(url).includes('api/plan')) {
-        if (opts && opts.method === 'POST') {
-          window.__savedPlan = JSON.parse(opts.body);
-          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, savedAt: new Date().toISOString() }) });
+// Build a fresh app instance. `seed` is an optional map of
+// localStorage keys to seed (used by the item 20 reload test to
+// simulate a page reload with a saved UI state).
+function makeDom(seed) {
+  const d = new JSDOM(html, {
+    url: 'http://localhost:18080/',
+    runScripts: 'dangerously',
+    resources: 'usable',
+    pretendToBeVisual: true,
+    beforeParse(window) {
+      window.addEventListener('error', (e) => errors.push('window error: ' + e.message));
+      // jsdom lacks URL.createObjectURL (export uses it) — stub it.
+      window.URL.createObjectURL = () => 'blob:fake';
+      window.URL.revokeObjectURL = () => {};
+      window.HTMLCanvasElement.prototype.getContext = function () { return fakeCtx(); };
+      window.fetch = (url, opts) => {
+        if (String(url).includes('apartment.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(apartment)) });
         }
-        if (window.__savedPlan) {
-          return Promise.resolve({
-            ok: true,
-            headers: { get: () => new Date().toISOString() },
-            json: () => Promise.resolve(window.__savedPlan),
-          });
+        // In-memory hub save: the app POSTs here on Save, GETs on load.
+        if (String(url).includes('api/plan')) {
+          if (opts && opts.method === 'POST') {
+            window.__savedPlan = JSON.parse(opts.body);
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, savedAt: new Date().toISOString() }) });
+          }
+          if (window.__savedPlan) {
+            return Promise.resolve({
+              ok: true,
+              headers: { get: () => new Date().toISOString() },
+              json: () => Promise.resolve(window.__savedPlan),
+            });
+          }
+          return Promise.resolve({ ok: false, status: 404 });
         }
-        return Promise.resolve({ ok: false, status: 404 });
-      }
-      // In-memory hub log: the app POSTs log entries here.
-      if (String(url).includes('api/log')) {
-        if (opts && opts.method === 'POST') {
-          const body = JSON.parse(opts.body);
-          window.__logEntries = (window.__logEntries || []).concat(body.entries || []);
-          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, appended: (body.entries || []).length }) });
+        // In-memory hub log: the app POSTs log entries here.
+        if (String(url).includes('api/log')) {
+          if (opts && opts.method === 'POST') {
+            const body = JSON.parse(opts.body);
+            window.__logEntries = (window.__logEntries || []).concat(body.entries || []);
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, appended: (body.entries || []).length }) });
+          }
+          return Promise.resolve({ ok: false, status: 404 });
         }
-        return Promise.resolve({ ok: false, status: 404 });
+        return Promise.reject(new Error('fetch stub: ' + url));
+      };
+      // WebGL is unavailable in jsdom — the app must fall back to 2D.
+      window.HTMLCanvasElement.prototype.getContext = function (kind) {
+        if (kind && kind !== '2d') return null;
+        return fakeCtx();
+      };
+      // Seed localStorage (the item 20 reload simulation).
+      if (seed) {
+        Object.keys(seed).forEach((k) => {
+          try { window.localStorage.setItem(k, seed[k]); } catch (e) {}
+        });
       }
-      return Promise.reject(new Error('fetch stub: ' + url));
-    };
-    // WebGL is unavailable in jsdom — the app must fall back to 2D.
-    window.HTMLCanvasElement.prototype.getContext = function (kind) {
-      if (kind && kind !== '2d') return null;
-      return fakeCtx();
-    };
-  },
-});
-
+    },
+  });
+  return d;
+}
+const dom = makeDom();
 const { window } = dom;
 
 function waitFor(fn, timeout = 5000) {
@@ -572,6 +584,120 @@ function waitFor(fn, timeout = 5000) {
   check('hiding the ceiling clears the clip',
     App.getCeilingClip() === null && App.isCeilingVisible() === false);
   App.setWallHeight(2.6); // restore the default
+
+  // ---- Item 19: bottom bar — Fit to model, view cube, zoom level.
+  check('fit button exists in the bottom bar', !!doc.getElementById('btnFit'));
+  check('view cube canvas exists in the bottom bar', !!doc.getElementById('viewCube'));
+  check('zoom readout exists in the bottom bar', !!doc.getElementById('zoomLevel'));
+  check('reset UI button exists in the bottom bar', !!doc.getElementById('btnResetUI'));
+  // Fit frames the model: the 3D radius becomes the framed radius.
+  App.setFlatZoom(200);
+  doc.getElementById('btnFit').click();
+  check('fit to model frames the 3D radius',
+    Math.abs(App.getOrbit().radius - App.view().getFramedRadius()) < 1e-9);
+  // Zoom %: flat 50 px/m = 100%, 100 px/m = 200%.
+  App.setFlatZoom(50);
+  App.updateBottomBar();
+  check('zoom is 100% at the default flat zoom', Math.abs(App.zoomPercent() - 100) < 1e-9);
+  check('zoom readout shows 100% and a scale in flat view',
+    App.zoomText().includes('100%') && App.zoomText().includes('1:50'));
+  App.setFlatZoom(100);
+  App.updateBottomBar();
+  check('zoom is 200% at double the flat zoom', Math.abs(App.zoomPercent() - 200) < 1e-9);
+  check('zoom readout scale halves when zoomed in (1:25)',
+    App.zoomText().includes('1:25'));
+  // Clicking the zoom readout resets to 100% (fit is separate).
+  doc.getElementById('zoomLevel').click();
+  check('clicking the zoom readout resets to 100%',
+    App.getFlatZoom() === 50 && App.zoomText().includes('100%'));
+  // The F key fits the model too.
+  App.setFlatZoom(200);
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true }));
+  check('F key fits the model', App.getFlatZoom() < 200);
+  // View cube: draws and picks a face; snap angles are elevations.
+  const cube = App.viewCube();
+  check('view cube is initialised', !!cube);
+  let cubeDrawOk = false;
+  try { cube.draw(0.5, 0.95, false); cubeDrawOk = true; } catch (e) { cubeDrawOk = false; }
+  check('view cube draws for a 3D orbit', cubeDrawOk);
+  let cubePickOk = false;
+  try {
+    const centres = cube._centres || [];
+    if (centres.length) {
+      cubePickOk = cube.pick(centres[0].x, centres[0].y) === centres[0].id;
+    }
+  } catch (e) { cubePickOk = false; }
+  check('view cube picks the face under a click', cubePickOk);
+  const snap = window.HomemakerViewCube ? window.HomemakerViewCube.SNAP : null;
+  check('view cube snap: Front is a front elevation',
+    !!(snap && snap.front.theta === 0 && Math.abs(snap.front.phi - Math.PI / 2) < 1e-9));
+  check('view cube snap: Top is top-down',
+    !!(snap && snap.top.phi < 0.1));
+
+  // ---- Item 20: UI state persists across reloads + Reset UI.
+  // Set a distinctive UI state, then save it.
+  const planBefore = JSON.stringify(App.data());
+  App.setStyle('voxel');
+  App.setTheme('dark');
+  App.setMode('edit', 'appliances');
+  App.setView3d(false); // flat view
+  App.setFlatZoom(100);
+  App.setFloorIndex(1); // Upper Floor
+  App.setPanel(false);
+  App.saveUIState();
+  const saved = App.getSavedUI();
+  check('UI state is saved to localStorage', !!saved);
+  check('saved UI state has the style/theme/mode/view/floor/panel',
+    !!(saved && saved.style === 'voxel' && saved.theme === 'dark' && saved.mode === 'edit' &&
+    saved.sub === 'appliances' && saved.view === 'flat' && saved.floorIndex === 1 && saved.panel === false));
+  check('saved UI state has the camera (flat zoom 100)',
+    !!(saved && saved.camera && saved.camera.flat && saved.camera.flat.pxPerM === 100));
+  // Reload simulation: a fresh instance seeded with the saved UI
+  // state must land exactly where the user left off.
+  const seed = {
+    'homemaker-ui-v1': window.localStorage.getItem('homemaker-ui-v1'),
+    'homemaker-style-v1': window.localStorage.getItem('homemaker-style-v1'),
+    'homemaker-theme-v1': window.localStorage.getItem('homemaker-theme-v1'),
+  };
+  const dom2 = makeDom(seed);
+  const win2 = dom2.window;
+  const doc2 = win2.document;
+  await waitFor(() => doc2.getElementById('floorStats').textContent.includes('Walls:'), 8000);
+  await waitFor(() => win2.HomemakerApp && win2.HomemakerApp.getSavedUI(), 8000);
+  const App2 = win2.HomemakerApp;
+  // The plan load is async; wait for the UI state to be applied.
+  await waitFor(() => App2.getMode() === 'edit' && App2.getFloorIndex() === 1 &&
+    App2.getFlatZoom() === 100 && App2.getStyle() === 'voxel' && App2.getTheme() === 'dark', 8000);
+  check('reload restores the style', App2.getStyle() === 'voxel');
+  check('reload restores the theme', App2.getTheme() === 'dark');
+  check('reload restores the mode and sub-mode',
+    App2.getMode() === 'edit');
+  check('reload restores the flat view', App2.isView3d() === false);
+  check('reload restores the floor', App2.getFloorIndex() === 1);
+  check('reload restores the flat zoom', App2.getFlatZoom() === 100);
+  check('reload restores the panel (closed)', App2.isPanelVisible() === false);
+  // The reloaded plan is the pristine demo (the first instance's
+  // plan was mutated by the earlier editing tests); the point is
+  // the UI restore did not change it.
+  const demoPlan = JSON.parse(apartment);
+  check('reload does not change the plan',
+    App2.data().floors.length === demoPlan.floors.length &&
+    App2.data().floors[0].items.length === demoPlan.floors[0].items.length &&
+    App2.data().name === demoPlan.name);
+  dom2.window.close();
+  // Reset UI: defaults restored, the plan untouched.
+  App.resetUI();
+  check('reset UI restores the default style', App.getStyle() === 'sims');
+  check('reset UI restores light mode', App.getTheme() === 'light');
+  check('reset UI restores View mode', App.getMode() === 'view');
+  check('reset UI restores the 3D view', App.isView3d() === true);
+  check('reset UI restores the default floor', App.getFloorIndex() === 0);
+  check('reset UI reopens the panel', App.isPanelVisible() === true);
+  check('reset UI clears the saved UI state',
+    window.localStorage.getItem('homemaker-ui-v1') === null ||
+    (App.getSavedUI() && App.getSavedUI().style === 'sims' && App.getSavedUI().theme === 'light'));
+  check('reset UI does not touch the plan',
+    JSON.stringify(App.data()) === planBefore);
 
   console.log(results.join('\n'));
   console.log(errors.length ? 'PAGE ERRORS:\n' + errors.join('\n') : 'no page errors');

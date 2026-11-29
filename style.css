@@ -24,7 +24,7 @@
   --danger-hover: #fef2f2;
   --topbar-h: 48px;
   --viewbar-h: 40px;
-  --statusbar-h: 30px;
+  --statusbar-h: 44px; /* room for the view cube (item 19) */
   --rail-w: 60px;
   --inspector-w: 280px;
 }
@@ -283,10 +283,21 @@ button:disabled { cursor: default; opacity: 0.45; }
 /* Status bar */
 #statusbar {
   height: var(--statusbar-h); flex: none;
-  display: flex; align-items: center; gap: 14px;
-  padding: 0 12px; font-size: 12px; color: var(--muted);
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 10px; font-size: 12px; color: var(--muted);
   background: var(--surface); border-top: 1px solid var(--border);
+  overflow: hidden; white-space: nowrap;
 }
+#statusbar .spacer { flex: 1 1 auto; min-width: 8px; }
+#statusbar #hint { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Bottom-bar buttons (items 19-20): Fit, zoom reset, Reset UI. */
+.status-btn {
+  flex: none; padding: 3px 8px; font-size: 12px; line-height: 1.2;
+  color: var(--text); background: var(--surface-muted);
+  border: 1px solid var(--border); border-radius: 5px; cursor: pointer;
+}
+.status-btn:hover { border-color: var(--accent); }
+#viewCube { flex: none; width: 40px; height: 40px; cursor: pointer; }
 #statusbar .spacer { flex: 1; }
 #nudgeHint, #modeLabel, #cursorPos { white-space: nowrap; }
 
