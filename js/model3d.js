@@ -1,9 +1,13 @@
-// Homemaker — procedural 3D models.
+// Homemaker — 3D models: procedural builders + real GLB files.
 //
-// v1 uses simple box-built models with good colours (a clean Sims-like
-// look) so the app works with zero downloads. Each type maps to a
-// builder; a real GLB can replace a builder later by dropping a file
-// named after the type id into models/ (see models/README.md).
+// Every catalog type has a procedural builder (boxes, capsules,
+// spheres) so the app works with zero downloads. A style can ALSO
+// ship real GLB files under models/<style>/<type>.glb (e.g.
+// models/lowpoly/sofa.glb, Kenney Furniture Kit, CC0) — see
+// models/README.md. When a GLB exists for the (type, style) pair,
+// buildItemModel returns the procedural model as an immediate
+// placeholder and swaps the GLB in when it arrives; when the file
+// is missing or fails to parse, the placeholder simply stays.
 // All models are built in plan space: x = east, z = south, y = up,
 // origin at the item's top-left corner, footprint w (x) by h (z).
 (function (global) {
@@ -732,6 +736,137 @@
     return '#' + ((r << 16) | (gg << 8) | b).toString(16).padStart(6, '0');
   }
 
+
+  // ------------------------------------------------------------ GLB models
+  // REAL MODELS — a style can ship real GLB files instead of the
+  // procedural builders. Layout: models/<style>/<type>.glb, e.g.
+  // models/lowpoly/sofa.glb (Kenney Furniture Kit, CC0). The plan
+  // still stores only the name (type) + position/size/height; the
+  // lookup below is name -> style -> file, and a style switch
+  // re-runs buildItemModel, which re-runs this lookup for the new
+  // style. A GLB's own colours are its art: applyStyle() is NOT
+  // run on it (the file replaces the styled procedural shape).
+  //
+  // Loading is asynchronous: buildItemModel always returns a group
+  // immediately (the procedural model as a placeholder) and the GLB
+  // swaps in when it arrives, inside the SAME group — so the scene's
+  // position, rotation, scale and selection are untouched. If the
+  // file is missing (404) or fails to parse, the placeholder stays
+  // and the failure is cached for the session, so the scene never
+  // breaks and never re-requests a missing file.
+  var GLB_CACHE = {}; // key 'style/type' -> { status, scene, promise }
+
+  function glbUrl(type, styleId) {
+    return 'models/' + styleId + '/' + type + '.glb';
+  }
+
+  function glbAvailable() {
+    return !!(global.THREE && typeof global.THREE.GLTFLoader === 'function');
+  }
+
+  // Fetch + parse one GLB, cached per (style, type). Resolves to the
+  // parsed scene (a template — never added to the scene directly) or
+  // null when the file is missing/unparseable. Never rejects, so a
+  // missing file is silent: no console error, no broken scene.
+  // fetch + arrayBuffer + GLTFLoader.parse is deliberate: it does not
+  // depend on the server sending the right MIME type for .glb.
+  function loadGLB(type, styleId) {
+    var key = styleId + '/' + type;
+    var entry = GLB_CACHE[key];
+    if (entry) return entry.promise;
+    var promise;
+    if (!glbAvailable() || typeof fetch !== 'function') {
+      promise = Promise.resolve(null);
+    } else {
+      promise = fetch(glbUrl(type, styleId))
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.arrayBuffer();
+        })
+        .then(function (buf) {
+          return new Promise(function (resolve) {
+            try {
+              new global.THREE.GLTFLoader().parse(buf, '', function (gltf) {
+                resolve(gltf && gltf.scene ? gltf.scene : null);
+              }, function () { resolve(null); });
+            } catch (e) { resolve(null); }
+          });
+        })
+        .catch(function () { return null; });
+    }
+    entry = { status: 'loading', scene: null, promise: promise };
+    GLB_CACHE[key] = entry;
+    promise.then(function (scene) {
+      entry.status = scene ? 'ready' : 'failed';
+      entry.scene = scene || null;
+    });
+    return promise;
+  }
+
+  // Swap a loaded GLB into a group built by buildItemModel, replacing
+  // the procedural placeholder. The GLB is normalised to the
+  // placeholder's box — same footprint (w,h) and same natural height
+  // — so the scene's vertical scaling (targetH / naturalH) stays
+  // correct whether the swap happens before or after the scene
+  // measures the group. Only the children are replaced: the group's
+  // position/rotation/scale and userData (selection, flatHidden,
+  // entity) are untouched.
+  function swapGLBInto(group, template, w, h) {
+    if (!group || !group.children.length) return;
+    var ph = group.userData.placeholderH;
+    if (!(ph > 0.001)) return;
+    var clone = template.clone(true);
+    var cb;
+    try {
+      cb = new global.THREE.Box3().setFromObject(clone);
+    } catch (e) { return; }
+    var cw = cb.max.x - cb.min.x, ch = cb.max.y - cb.min.y, cd = cb.max.z - cb.min.z;
+    if (cw < 0.001 || cd < 0.001 || ch < 0.001) return;
+    var s = Math.min(w / cw, h / cd); // uniform fit inside the footprint
+    var sy = ph / ch; // match the placeholder's natural height exactly
+    clone.scale.set(s, sy, s);
+    clone.position.set(
+      w / 2 - ((cb.min.x + cb.max.x) / 2) * s,
+      -cb.min.y * sy,
+      h / 2 - ((cb.min.z + cb.max.z) / 2) * s);
+    clone.traverse(function (o) {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      // Kenney files use KHR_materials_unlit (MeshBasicMaterial),
+      // which ignores the scene lighting and would look flat next to
+      // the lit procedural models. Keep the colour, make it lit.
+      if (o.material && o.material.isMeshBasicMaterial) {
+        o.material = new global.THREE.MeshStandardMaterial({
+          color: o.material.color, roughness: 0.9, metalness: 0.0,
+        });
+      }
+    });
+    while (group.children.length) group.remove(group.children[0]);
+    group.add(clone);
+    group.userData.glbSwapped = true;
+  }
+
+  // Kick off (or reuse) the GLB load for this (type, style) and swap
+  // it into the group when it arrives. No-ops when the loader is
+  // absent or when this style/type is already known missing. A group
+  // discarded by a rebuild before its load finishes is harmless: the
+  // swap lands in a detached group nobody sees.
+  function maybeSwapGLB(group, type, w, h, styleId) {
+    if (!glbAvailable()) return;
+    var key = styleId + '/' + type;
+    var entry = GLB_CACHE[key];
+    if (entry && entry.status === 'failed') return; // known missing
+    if (entry && entry.status === 'ready' && entry.scene) {
+      swapGLBInto(group, entry.scene, w, h);
+      return;
+    }
+    loadGLB(type, styleId).then(function (scene) {
+      if (!scene) return; // missing/unparseable: keep the placeholder
+      swapGLBInto(group, scene, w, h);
+    }).catch(function () { /* keep the placeholder */ });
+  }
+
   /**
    * Build a THREE.Group for a catalog item, in the given style
    * (or the current style). Falls back to a plain box for unknown
@@ -766,6 +901,18 @@
       activeStyle = null;
     }
     applyStyle(g, style);
+    // The placeholder's natural height, so a GLB swapped in later can
+    // be normalised to exactly this box (see swapGLBInto). Measured
+    // here, before the scene sets the group's scale/position.
+    try {
+      var pb = new global.THREE.Box3().setFromObject(g);
+      g.userData.placeholderH = pb.max.y - pb.min.y;
+    } catch (e) {
+      g.userData.placeholderH = 0;
+    }
+    g.userData.glbType = type;
+    g.userData.glbStyle = style.id;
+    maybeSwapGLB(g, type, w, h, style.id);
     return g;
   }
 
@@ -776,5 +923,10 @@
     styleById: styleById,
     setStyle: setStyle,
     getStyle: getStyle,
+    // GLB loading (tests / debugging): the lookup URL, the
+    // per-(style,type) cache, and the loader itself.
+    glbUrl: glbUrl,
+    glbCache: function () { return GLB_CACHE; },
+    loadGLB: loadGLB,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

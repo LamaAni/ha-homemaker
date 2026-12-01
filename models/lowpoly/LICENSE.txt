@@ -1,0 +1,12 @@
+Kenney Furniture Kit, version 2.0 — 140 models, by Kenney (https://kenney.nl).
+License: Creative Commons Zero v1.0 Universal (CC0 1.0).
+The models in this folder are dedicated to the public domain; you may copy,
+modify, distribute and use them, even for commercial purposes, without asking
+permission. Full deed: https://creativecommons.org/publicdomain/zero/1.0/
+
+Source: official Kenney Furniture Kit 2.0 (https://kenney.nl/assets/furniture-kit),
+fetched via the tge-assets GitHub mirror of the identical kit
+(https://github.com/Hidencod/tge-assets, packs/furniture-kit) because the
+official kenney.nl media download returned 403 from our network. Files are
+the kit's GLB models, renamed to Homemaker's catalog type ids (see
+models/README.md for the mapping). No geometry was modified; only filenames.

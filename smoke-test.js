@@ -233,6 +233,29 @@ function waitFor(fn, timeout = 5000) {
   simsBtn.click();
   check('switching back to sims', window.HomemakerApp.getStyle() === 'sims');
 
+  // ---- GLB models: lookup URL, missing file falls back silently.
+  // In this test the fetch stub rejects every GLB URL, so every load
+  // must end as a cached 'failed' with the procedural placeholder
+  // still in place — the scene never breaks or goes empty.
+  check('GLTFLoader vendored and attached', typeof window.THREE.GLTFLoader === 'function');
+  check('GLB lookup URL follows models/<style>/<type>.glb',
+    M3D.glbUrl('sofa', 'lowpoly') === 'models/lowpoly/sofa.glb');
+  const glbGroup = M3D.buildItemModel('sofa', 2.1, 0.9, '#888888', 'sims');
+  check('missing-GLB build still returns a procedural group', glbGroup.children.length > 0);
+  check('missing-GLB group is not marked swapped', !glbGroup.userData.glbSwapped);
+  // Let the fetch promises settle (the stub rejects), then check the cache.
+  await new Promise((r) => setTimeout(r, 200));
+  const glbCache = M3D.glbCache();
+  check('missing GLB is cached as failed (no re-request)',
+    glbCache['sims/sofa'] && glbCache['sims/sofa'].status === 'failed');
+  check('failed GLB keeps the procedural placeholder',
+    glbGroup.children.length > 0 && !glbGroup.userData.glbSwapped);
+  const glbCacheSize = Object.keys(glbCache).length;
+  M3D.buildItemModel('sofa', 2.1, 0.9, '#888888', 'sims');
+  check('repeat build reuses the failed cache entry (no new fetch)',
+    Object.keys(M3D.glbCache()).length === glbCacheSize);
+  check('no page errors from GLB fallback', errors.length === 0);
+
   // ---- Height (item 8): inspector field, and the 3D model follows it.
   const App = window.HomemakerApp;
   const fl0 = App.data().floors[0];
