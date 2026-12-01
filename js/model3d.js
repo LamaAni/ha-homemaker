@@ -751,10 +751,57 @@
   // immediately (the procedural model as a placeholder) and the GLB
   // swaps in when it arrives, inside the SAME group — so the scene's
   // position, rotation, scale and selection are untouched. If the
-  // file is missing (404) or fails to parse, the placeholder stays
-  // and the failure is cached for the session, so the scene never
-  // breaks and never re-requests a missing file.
+  // file is missing or fails to parse, the placeholder stays and the
+  // failure is cached for the session, so the scene never breaks and
+  // never re-requests a missing file.
+  //
+  // A fetch for a missing file is NOT silent in the browser: the
+  // 404 still logs a failed request in the console/network tab,
+  // which reads as "the app has errors". So the loader never fetches
+  // blindly — it consults models/manifest.json first (see
+  // glbManifest below) and only fetches pairs the manifest lists.
   var GLB_CACHE = {}; // key 'style/type' -> { status, scene, promise }
+
+  // ------------------------------------------------------------ GLB manifest
+  // models/manifest.json lists, per style, the types that actually
+  // have a GLB file (generated from the files on disk — see
+  // models/README.md). The loader consults it BEFORE fetching
+  // anything: a style with no files makes zero GLB requests, and a
+  // type with no file in this style makes none either. HA device
+  // types (media_player, sensor, light, switch) are procedural by
+  // design and are never fetched, whatever the manifest says. If
+  // the manifest itself cannot be loaded, NO GLB is fetched at all
+  // (procedural only) — the loader never falls back to blind
+  // fetching. Fetched once per page load and shared by every item.
+  var GLB_MANIFEST_URL = 'models/manifest.json';
+  var GLB_NEVER = { media_player: true, sensor: true, light: true, switch: true };
+  var glbManifestPromise = null;
+
+  // Fetch the manifest once; resolves to the parsed object, or null
+  // when it cannot be loaded (missing, bad JSON, no fetch). Never
+  // rejects.
+  function glbManifest() {
+    if (glbManifestPromise) return glbManifestPromise;
+    if (typeof fetch !== 'function') {
+      glbManifestPromise = Promise.resolve(null);
+    } else {
+      glbManifestPromise = fetch(GLB_MANIFEST_URL)
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .catch(function () { return null; });
+    }
+    return glbManifestPromise;
+  }
+
+  // True when this (type, style) pair has a GLB file according to
+  // the manifest. False for HA device types, always.
+  function glbListed(manifest, type, styleId) {
+    if (!manifest || GLB_NEVER[type]) return false;
+    var list = manifest[styleId];
+    return Array.isArray(list) && list.indexOf(type) !== -1;
+  }
 
   function glbUrl(type, styleId) {
     return 'models/' + styleId + '/' + type + '.glb';
@@ -766,8 +813,9 @@
 
   // Fetch + parse one GLB, cached per (style, type). Resolves to the
   // parsed scene (a template — never added to the scene directly) or
-  // null when the file is missing/unparseable. Never rejects, so a
-  // missing file is silent: no console error, no broken scene.
+  // null when the file is missing/unparseable. Never rejects. Only
+  // called for pairs the manifest lists (see maybeSwapGLB), so in
+  // practice this fetch should always succeed.
   // fetch + arrayBuffer + GLTFLoader.parse is deliberate: it does not
   // depend on the server sending the right MIME type for .glb.
   function loadGLB(type, styleId) {
@@ -849,11 +897,14 @@
 
   // Kick off (or reuse) the GLB load for this (type, style) and swap
   // it into the group when it arrives. No-ops when the loader is
-  // absent or when this style/type is already known missing. A group
-  // discarded by a rebuild before its load finishes is harmless: the
-  // swap lands in a detached group nobody sees.
+  // absent, when this is an HA device type, or when the manifest
+  // does not list this (type, style) pair — so styles with no files
+  // make no requests at all. A group discarded by a rebuild before
+  // its load finishes is harmless: the swap lands in a detached
+  // group nobody sees.
   function maybeSwapGLB(group, type, w, h, styleId) {
     if (!glbAvailable()) return;
+    if (GLB_NEVER[type]) return; // HA device types: procedural by design
     var key = styleId + '/' + type;
     var entry = GLB_CACHE[key];
     if (entry && entry.status === 'failed') return; // known missing
@@ -861,10 +912,16 @@
       swapGLBInto(group, entry.scene, w, h);
       return;
     }
-    loadGLB(type, styleId).then(function (scene) {
-      if (!scene) return; // missing/unparseable: keep the placeholder
-      swapGLBInto(group, scene, w, h);
-    }).catch(function () { /* keep the placeholder */ });
+    // Consult the manifest first: only fetch a listed pair. A
+    // missing/unloadable manifest means procedural only — never
+    // fall back to blind fetching.
+    glbManifest().then(function (manifest) {
+      if (!glbListed(manifest, type, styleId)) return;
+      loadGLB(type, styleId).then(function (scene) {
+        if (!scene) return; // missing/unparseable: keep the placeholder
+        swapGLBInto(group, scene, w, h);
+      }).catch(function () { /* keep the placeholder */ });
+    }).catch(function () { /* manifest failed: procedural only */ });
   }
 
   /**
@@ -924,9 +981,12 @@
     setStyle: setStyle,
     getStyle: getStyle,
     // GLB loading (tests / debugging): the lookup URL, the
-    // per-(style,type) cache, and the loader itself.
+    // per-(style,type) cache, the loader itself, and the manifest
+    // (which pairs are listed for a style).
     glbUrl: glbUrl,
     glbCache: function () { return GLB_CACHE; },
     loadGLB: loadGLB,
+    glbManifest: glbManifest,
+    glbListed: glbListed,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

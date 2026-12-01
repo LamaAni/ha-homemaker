@@ -19,10 +19,19 @@ first when it exists:
 
 - `buildItemModel(type, w, h, color, styleId)` always returns a
   group **immediately**, with the procedural model as a placeholder.
-- It then tries `fetch('models/<style>/<type>.glb')` as an
-  arraybuffer and parses it with the vendored `GLTFLoader`
-  (`vendor/GLTFLoader.js`, three.js r149). Fetch + parse means the
-  server's MIME type for `.glb` does not matter.
+- Before any GLB is fetched, the loader consults
+  `models/manifest.json` (fetched once per page load), which lists
+  per style the types that actually have a file. Only a listed
+  (style, type) pair is ever fetched: a style with no files makes
+  zero GLB requests, so the browser console stays clean — a fetch
+  for a missing file logs a failed 404 request even when the JS
+  catches it. HA device types (`media_player`, `sensor`, `light`,
+  `switch`) are never fetched. If the manifest itself cannot be
+  loaded, no GLB is fetched at all (procedural only).
+- A listed file is fetched as an arraybuffer and parsed with the
+  vendored `GLTFLoader` (`vendor/GLTFLoader.js`, three.js r149).
+  Fetch + parse means the server's MIME type for `.glb` does not
+  matter.
 - When the GLB arrives it swaps into the **same group** (only the
   children are replaced), so the scene's position, rotation, scale
   and selection are untouched. The GLB is normalised to the
@@ -53,8 +62,11 @@ first when it exists:
    `js/model3d.js` `STYLES` — do not rename style ids).
 2. Drop one GLB per catalog type, named `<type>.glb` (type ids are
    in `js/catalog.js`). Any type without a file keeps its procedural
-   builder. No code change is needed: the loader discovers files by
-   name at runtime.
+   builder.
+3. Regenerate `models/manifest.json` from the files on disk — the
+   loader only fetches pairs the manifest lists, so a file not in
+   the manifest is never requested:
+   `python3 models/gen-manifest.py`
 3. Record the source pack and its license in a `LICENSE.txt` next to
    the files, as `models/lowpoly/LICENSE.txt` does.
 

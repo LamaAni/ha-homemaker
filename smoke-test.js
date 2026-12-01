@@ -14,6 +14,7 @@ catch (e) { ({ JSDOM } = require('/tmp/hm-test/node_modules/jsdom')); }
 const ROOT = __dirname;
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const apartment = fs.readFileSync(path.join(ROOT, 'data/apartment.json'), 'utf8');
+const manifestJson = fs.readFileSync(path.join(ROOT, 'models/manifest.json'), 'utf8');
 
 // No-op 2D context: absorbs every call, measureText returns a width.
 function fakeCtx() {
@@ -32,7 +33,7 @@ const errors = [];
 // Build a fresh app instance. `seed` is an optional map of
 // localStorage keys to seed (used by the item 20 reload test to
 // simulate a page reload with a saved UI state).
-function makeDom(seed) {
+function makeDom(seed, domOpts) {
   const d = new JSDOM(html, {
     url: 'http://localhost:18080/',
     runScripts: 'dangerously',
@@ -44,6 +45,7 @@ function makeDom(seed) {
       window.URL.createObjectURL = () => 'blob:fake';
       window.URL.revokeObjectURL = () => {};
       window.HTMLCanvasElement.prototype.getContext = function () { return fakeCtx(); };
+      window.__glbFetches = [];
       window.fetch = (url, opts) => {
         if (String(url).includes('apartment.json')) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(apartment)) });
@@ -71,6 +73,31 @@ function makeDom(seed) {
             return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, appended: (body.entries || []).length }) });
           }
           return Promise.resolve({ ok: false, status: 404 });
+        }
+        // The GLB manifest: served from disk so the loader can gate
+        // GLB fetches on it. domOpts.failManifest simulates a
+        // missing/unloadable manifest (procedural only, no fetches).
+        if (String(url).includes('manifest.json')) {
+          if (domOpts && domOpts.failManifest) return Promise.reject(new Error('fetch stub: manifest rejected'));
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(manifestJson)) });
+        }
+        // Real GLB bytes from disk, so the low-poly swap can be
+        // exercised end to end. Every .glb request is recorded so
+        // the tests can assert zero requests for unlisted pairs.
+        if (String(url).includes('.glb')) {
+          window.__glbFetches.push(String(url));
+          const f = path.join(ROOT, String(url).split('?')[0]);
+          return new Promise((resolve, reject) => {
+            fs.readFile(f, (err, data) => {
+              if (err) return reject(new Error('fetch stub: ' + url));
+              // NOTE: the ArrayBuffer must come from the jsdom realm —
+              // GLTFLoader checks `data instanceof ArrayBuffer`, and a
+              // Node-realm buffer fails that check inside jsdom (in a
+              // real browser fetch() already returns a same-realm
+              // buffer, so the app itself is unaffected).
+              resolve({ ok: true, arrayBuffer: () => Promise.resolve(new window.Uint8Array(data).buffer) });
+            });
+          });
         }
         return Promise.reject(new Error('fetch stub: ' + url));
       };
@@ -233,28 +260,66 @@ function waitFor(fn, timeout = 5000) {
   simsBtn.click();
   check('switching back to sims', window.HomemakerApp.getStyle() === 'sims');
 
-  // ---- GLB models: lookup URL, missing file falls back silently.
-  // In this test the fetch stub rejects every GLB URL, so every load
-  // must end as a cached 'failed' with the procedural placeholder
-  // still in place — the scene never breaks or goes empty.
+  // ---- GLB models: the manifest gates every fetch; real GLBs swap in.
+  // The fetch stub serves models/manifest.json and the real low-poly
+  // GLB bytes from disk, and rejects everything else — so a fetch
+  // for an unlisted pair would fail loudly, and every .glb request
+  // is recorded in window.__glbFetches.
   check('GLTFLoader vendored and attached', typeof window.THREE.GLTFLoader === 'function');
   check('GLB lookup URL follows models/<style>/<type>.glb',
     M3D.glbUrl('sofa', 'lowpoly') === 'models/lowpoly/sofa.glb');
+  const manifest = await M3D.glbManifest();
+  check('manifest lists lowpoly sofa (37 types)',
+    manifest && Array.isArray(manifest.lowpoly) && manifest.lowpoly.length === 37 && manifest.lowpoly.includes('sofa'));
+  check('manifest does not list sims at all', !manifest.sims);
+  check('glbListed: lowpoly sofa yes, sims sofa no, media_player never',
+    M3D.glbListed(manifest, 'sofa', 'lowpoly') && !M3D.glbListed(manifest, 'sofa', 'sims') && !M3D.glbListed(manifest, 'media_player', 'lowpoly'));
+  // The app already built the demo scene on load (sims style) and
+  // the style test built every item in all 14 styles: every .glb
+  // request so far must be a pair the manifest lists — that was
+  // Zav's bug (unlisted pairs fetched and 404'd).
+  await new Promise((r) => setTimeout(r, 300));
+  check('every GLB request so far is a listed lowpoly pair',
+    (window.__glbFetches || []).every((u) => u.startsWith('models/lowpoly/') && manifest.lowpoly.includes(u.split('/')[2].replace('.glb', ''))));
+  check('no sims GLB request at all', !(window.__glbFetches || []).some((u) => u.includes('/sims/')));
+  const fetchesBeforeSims = (window.__glbFetches || []).length;
   const glbGroup = M3D.buildItemModel('sofa', 2.1, 0.9, '#888888', 'sims');
-  check('missing-GLB build still returns a procedural group', glbGroup.children.length > 0);
-  check('missing-GLB group is not marked swapped', !glbGroup.userData.glbSwapped);
-  // Let the fetch promises settle (the stub rejects), then check the cache.
-  await new Promise((r) => setTimeout(r, 200));
-  const glbCache = M3D.glbCache();
-  check('missing GLB is cached as failed (no re-request)',
-    glbCache['sims/sofa'] && glbCache['sims/sofa'].status === 'failed');
-  check('failed GLB keeps the procedural placeholder',
-    glbGroup.children.length > 0 && !glbGroup.userData.glbSwapped);
-  const glbCacheSize = Object.keys(glbCache).length;
-  M3D.buildItemModel('sofa', 2.1, 0.9, '#888888', 'sims');
-  check('repeat build reuses the failed cache entry (no new fetch)',
-    Object.keys(M3D.glbCache()).length === glbCacheSize);
-  check('no page errors from GLB fallback', errors.length === 0);
+  check('sims build still returns a procedural group', glbGroup.children.length > 0);
+  check('sims group is not marked swapped', !glbGroup.userData.glbSwapped);
+  await new Promise((r) => setTimeout(r, 300));
+  check('sims build made no GLB request (manifest gate)',
+    (window.__glbFetches || []).length === fetchesBeforeSims && !M3D.glbCache()['sims/sofa']);
+  // An HA device type must never fetch, even in lowpoly.
+  const fetchesBeforeDev = (window.__glbFetches || []).length;
+  const devGroup = M3D.buildItemModel('media_player', 0.5, 0.5, '#888888', 'lowpoly');
+  await new Promise((r) => setTimeout(r, 300));
+  check('HA device type makes no GLB request',
+    (window.__glbFetches || []).length === fetchesBeforeDev && !M3D.glbCache()['lowpoly/media_player'] && devGroup.children.length > 0);
+  // A listed pair fetches the real file and swaps it in.
+  const lpGroup = M3D.buildItemModel('sofa', 2.1, 0.9, '#888888', 'lowpoly');
+  await waitFor(() => lpGroup.userData.glbSwapped, 5000);
+  check('lowpoly sofa swapped in the real GLB', lpGroup.userData.glbSwapped === true);
+  check('lowpoly sofa fetched exactly one GLB',
+    (window.__glbFetches || []).filter((u) => u.includes('lowpoly/sofa.glb')).length === 1);
+  const lpCacheSize = Object.keys(M3D.glbCache()).length;
+  M3D.buildItemModel('sofa', 2.1, 0.9, '#888888', 'lowpoly');
+  await new Promise((r) => setTimeout(r, 300));
+  check('repeat lowpoly build reuses the cache (no new fetch)',
+    (window.__glbFetches || []).filter((u) => u.includes('lowpoly/sofa.glb')).length === 1
+    && Object.keys(M3D.glbCache()).length === lpCacheSize);
+  check('no page errors from GLB loading', errors.length === 0);
+
+  // ---- Manifest failure: no manifest, no GLB fetches at all.
+  const domMF = makeDom(null, { failManifest: true });
+  const wMF = domMF.window;
+  await waitFor(() => wMF.document.getElementById('floorStats') && wMF.document.getElementById('floorStats').textContent.includes('Walls: 7'), 5000);
+  const M3Dmf = wMF.HomemakerModel3D;
+  check('manifest failure: manifest resolves to null', (await M3Dmf.glbManifest()) === null);
+  const g2 = M3Dmf.buildItemModel('sofa', 2.1, 0.9, '#888888', 'lowpoly');
+  await new Promise((r) => setTimeout(r, 300));
+  check('manifest failure: no GLB fetched, procedural only',
+    (wMF.__glbFetches || []).length === 0 && !M3Dmf.glbCache()['lowpoly/sofa'] && g2.children.length > 0 && !g2.userData.glbSwapped);
+  check('manifest failure: no page errors', errors.length === 0);
 
   // ---- Height (item 8): inspector field, and the 3D model follows it.
   const App = window.HomemakerApp;
@@ -455,11 +520,14 @@ function waitFor(fn, timeout = 5000) {
     const c = countItemMeshes(view);
     if (st.id === 'sims') simsColor = firstItemColor(view, sofaId);
     if (st.id === 'lowpoly') lowpolyColor = firstItemColor(view, sofaId);
-    if (App.getStyle() !== st.id || c.holders !== itemCount || c.meshes < itemCount * 3 || c.zeroSize !== 0) {
+    // 1+ meshes/item, not 3+: a real GLB model (e.g. a Kenney sofa)
+    // is one or two meshes where the procedural builder was ~10
+    // parts — the invariant is that every item renders something.
+    if (App.getStyle() !== st.id || c.holders !== itemCount || c.meshes < itemCount || c.zeroSize !== 0) {
       styleRenderFail.push(st.id + ' (style=' + App.getStyle() + ' holders=' + c.holders + ' meshes=' + c.meshes + ' zero=' + c.zeroSize + ')');
     }
   });
-  check('all 14 styles switch and render furniture (' + itemCount + ' holders, 3+ meshes/item, 0 zero-size)', styleRenderFail.length === 0);
+  check('all 14 styles switch and render furniture (' + itemCount + ' holders, 1+ meshes/item, 0 zero-size)', styleRenderFail.length === 0);
   if (styleRenderFail.length) results.push('  failing styles: ' + styleRenderFail.join('; '));
   check('style switches never change the plan (data layer untouched)',
     JSON.stringify(App.data()) === planBeforeStyles);
